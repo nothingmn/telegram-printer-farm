@@ -1,0 +1,456 @@
+package bot
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nothingmn/telegram-printer-farm/internal/store"
+	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
+)
+
+// poller is a long poll that answers a scripted batch and then waits for the test
+// to end. It records the offsets it was asked for, which is how a restart's place is
+// checked.
+type poller struct {
+	mu      sync.Mutex
+	batches [][]telegram.Update
+	offsets []int64
+	menu    int
+}
+
+func (p *poller) GetUpdates(ctx context.Context, params telegram.GetUpdatesParams) ([]telegram.Update, error) {
+	p.mu.Lock()
+	p.offsets = append(p.offsets, params.Offset)
+
+	if len(p.batches) == 0 {
+		p.mu.Unlock()
+
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	batch := p.batches[0]
+	p.batches = p.batches[1:]
+	p.mu.Unlock()
+
+	return batch, nil
+}
+
+func (p *poller) SetMyCommands(context.Context, []telegram.BotCommand) error {
+	p.mu.Lock()
+	p.menu++
+	p.mu.Unlock()
+
+	return nil
+}
+
+func (p *poller) asked() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return append([]int64(nil), p.offsets...)
+}
+
+// runner is one poll loop over the harness, with the real authorizer and board.
+type fixture struct {
+	runner *Runner
+	poller *poller
+	auth   *Authorizer
+	store  *store.Store
+	door   *Door
+	held   *harness
+}
+
+// newFixture builds a runner over a store in a temporary directory.
+func newFixture(t *testing.T, batches ...[]telegram.Update) *fixture {
+	t.Helper()
+
+	held := newHarness(t)
+
+	auth := NewAuthorizer(held.store, t.Logf)
+
+	registry := &Registry{}
+	if err := Register(registry); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	asked := &poller{batches: batches}
+
+	door := NewDoor(held.store, held.chat.Queue, held.sender, auth.Admins, auth.FarmChats, "Garage farm", t.Logf)
+
+	runner := NewRunner(RunnerOptions{Logf: t.Logf}, Wire{
+		Telegram:   asked,
+		Queue:      held.chat.Queue,
+		Client:     held.sender,
+		Registry:   registry,
+		Authorizer: auth,
+		Board:      held.chat.Board,
+		Farm:       held.farm,
+		Guard:      held.chat.Guard,
+		Door:       door,
+		FarmName:   "Garage farm",
+		Offsets:    held.store,
+	})
+
+	return &fixture{runner: runner, poller: asked, auth: auth, store: held.store, door: door, held: held}
+}
+
+// run starts the poll loop and answers a function that stops it and waits.
+func (f *fixture) run(t *testing.T) func() {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		f.runner.Run(ctx)
+	}()
+
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// waitFor waits until a condition holds, so a test about persistence does not sleep
+// for longer than the write it is waiting for.
+func waitFor(t *testing.T, what string, limit time.Duration, holds func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(limit)
+
+	for time.Now().Before(deadline) {
+		if holds() {
+			return
+		}
+
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	t.Fatalf("waited %s for %s", limit, what)
+}
+
+// fleetUpdate is one "/fleet" typed by one person in one chat, and startUpdate is
+// the same message with /start in it. A group's id is negative and a private chat's
+// is the user's own, exactly as Telegram hands them over.
+func fleetUpdate(id, userID int64, chatType string) telegram.Update {
+	return commandUpdate(id, userID, chatType, "/fleet")
+}
+
+// startUpdate is one "/start".
+func startUpdate(id, userID int64, chatType string) telegram.Update {
+	return commandUpdate(id, userID, chatType, "/start")
+}
+
+// commandUpdate is one command typed in one chat.
+func commandUpdate(id, userID int64, chatType, text string) telegram.Update {
+	chatID := 100 + userID
+	if chatType != "private" {
+		chatID = -chatID
+	}
+
+	return telegram.Update{
+		UpdateID: id,
+		Message: &telegram.Message{
+			MessageID: 11,
+			From:      &telegram.User{ID: userID, FirstName: "Dana"},
+			Chat:      telegram.Chat{ID: chatID, Type: chatType, Title: "the garage"},
+			Text:      text,
+		},
+	}
+}
+
+// TestTheOffsetIsPersistedAcrossARestart is the long poll's place: the update is
+// handled and only then confirmed, and the next process asks for the next one rather
+// than replaying the batch.
+func TestTheOffsetIsPersistedAcrossARestart(t *testing.T) {
+	first := newFixture(t, []telegram.Update{fleetUpdate(5, 2, "private")})
+	first.auth.Seed(2)
+
+	stop := first.run(t)
+
+	waitFor(t, "the update to be handled", 2*time.Second, func() bool {
+		return first.store.NextOffset() == 6
+	})
+
+	stop()
+
+	if got := first.store.LastHandled(); got != 5 {
+		t.Fatalf("the last handled update reads %d, want 5", got)
+	}
+
+	// A second process over the same store, and the same update handed over again
+	// as Telegram does after a restart.
+	second := newFixture(t, []telegram.Update{fleetUpdate(5, 2, "private")})
+	second.auth.Seed(2)
+
+	restarted := NewRunner(RunnerOptions{Logf: t.Logf}, Wire{
+		Telegram:   second.poller,
+		Queue:      second.held.chat.Queue,
+		Client:     second.held.sender,
+		Registry:   &Registry{},
+		Authorizer: second.auth,
+		Board:      second.held.chat.Board,
+		Farm:       second.held.farm,
+		Guard:      second.held.chat.Guard,
+		Door:       second.door,
+		FarmName:   "Garage farm",
+		Offsets:    first.store,
+	})
+
+	if got := restarted.offset(); got != 6 {
+		t.Fatalf("the restart asks for offset %d, want 6", got)
+	}
+
+	if got := restarted.handled(); got != 5 {
+		t.Fatalf("the restart has handled %d, want 5", got)
+	}
+}
+
+// TestAStrangerIsSentToTheDoorAndNotToTheMenu is decision 4's other outcome: one
+// command, two doors. A stranger's /start records a request and tells nobody in the
+// conversation anything but the door's own sentence.
+func TestAStrangerIsSentToTheDoorAndNotToTheMenu(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.handle(context.Background(), startUpdate(1, 9, "private"))
+
+	doc := f.store.Doc()
+
+	if _, known := doc.RequestByID(9); !known {
+		t.Fatal("the stranger's request was not recorded")
+	}
+
+	// The admins' approval prompt goes to the admin's own chat; what the stranger
+	// reads is only what was sent into theirs.
+	theirs := f.held.sender.textsTo(109)
+
+	if len(theirs) != 1 {
+		t.Fatalf("the stranger reads %v, want one answer", theirs)
+	}
+
+	if strings.Contains(theirs[0], "Everything this bot does is a button below") {
+		t.Fatalf("a stranger was shown the menu: %q", theirs[0])
+	}
+
+	if !strings.Contains(theirs[0], "asked somebody who can let you in") {
+		t.Fatalf("the stranger reads %q", theirs[0])
+	}
+
+	// And the admin was asked.
+	asked := f.held.sender.textsTo(2)
+
+	if len(asked) != 1 || !strings.Contains(asked[0], "wants into Garage farm") {
+		t.Fatalf("the admin reads %v", asked)
+	}
+}
+
+// TestAStrangerIsNotAnsweredInAGroup is the other half of the door: the bot does
+// not talk in public to somebody it does not know, and the admins still hear about it.
+func TestAStrangerIsNotAnsweredInAGroup(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.handle(context.Background(), startUpdate(1, 9, "group"))
+
+	if texts := f.held.sender.textsTo(-109); len(texts) != 0 {
+		t.Fatalf("a stranger was answered in a group: %v", texts)
+	}
+
+	if _, known := f.store.Doc().RequestByID(9); !known {
+		t.Fatal("the request was not recorded")
+	}
+}
+
+// TestANonAdminPressingAnAdminButtonIsRefused is decision 5's rule: every admin
+// action re-checks the store as it stands now, not the state that drew the button.
+func TestANonAdminPressingAnAdminButtonIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	member := store.Person{ID: 3, Name: "Robin", Role: store.RoleMember}
+	if err := f.auth.AddMember(member.ID, member.Name, member.Role, 2); err != nil {
+		t.Fatalf("add the member: %v", err)
+	}
+
+	f.runner.pressed(context.Background(), &telegram.CallbackQuery{
+		ID:   "press-1",
+		From: telegram.User{ID: 3, FirstName: "Robin"},
+		Message: &telegram.Message{
+			MessageID: 5,
+			Chat:      telegram.Chat{ID: -100, Type: "group", Title: "the garage"},
+		},
+		Data: "pp",
+	})
+
+	answers := f.held.sender.answered()
+
+	if len(answers) != 1 {
+		t.Fatalf("%d answers to one press, want 1", len(answers))
+	}
+
+	if !strings.Contains(answers[0].Text, "Only an admin") || !answers[0].ShowAlert {
+		t.Fatalf("the refusal reads %q (alert %v)", answers[0].Text, answers[0].ShowAlert)
+	}
+
+	for _, text := range f.held.sender.texts() {
+		if strings.Contains(text, "Waiting:") {
+			t.Fatalf("a member was shown the people screen: %q", text)
+		}
+	}
+}
+
+// TestAnAdminIsLetInAndTheStoreRecordsWhoDidIt is the door's other outcome: an
+// approval writes the person onto the allowlist with the admin and the moment beside
+// them, and the new member is welcomed.
+func TestAnAdminIsLetInAndTheStoreRecordsWhoDidIt(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	if err := f.store.Update(func(doc *store.Document) error {
+		_, err := doc.AddRequest(store.Request{ID: 9, Name: "Robin"}, time.Now())
+
+		return err
+	}); err != nil {
+		t.Fatalf("record the request: %v", err)
+	}
+
+	f.runner.pressed(context.Background(), &telegram.CallbackQuery{
+		ID:      "press-2",
+		From:    telegram.User{ID: 2, FirstName: "Dana"},
+		Message: &telegram.Message{MessageID: 5, Chat: telegram.Chat{ID: -100, Type: "group"}},
+		Data:    "lt:9",
+	})
+
+	person, known := f.auth.Person(9)
+	if !known {
+		t.Fatal("the person was not let in")
+	}
+
+	if person.Role != store.RoleMember || person.AddedBy != 2 || person.AddedAt.IsZero() {
+		t.Fatalf("the record reads %+v", person)
+	}
+
+	if _, waiting := f.store.Doc().RequestByID(9); waiting {
+		t.Fatal("the request is still waiting after it was answered")
+	}
+
+	texts := f.held.sender.texts()
+
+	welcomed := false
+
+	for _, text := range texts {
+		if strings.Contains(text, "You are in") {
+			welcomed = true
+		}
+	}
+
+	if !welcomed {
+		t.Fatalf("the new member was not welcomed: %v", texts)
+	}
+}
+
+// TestAnAllowedPersonGetsTheMenu is the first outcome of /start.
+func TestAnAllowedPersonGetsTheMenu(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.handle(context.Background(), startUpdate(1, 2, "private"))
+
+	texts := f.held.sender.textsTo(102)
+
+	if len(texts) == 0 || !strings.Contains(texts[0], "is here") {
+		t.Fatalf("an allowed person reads %v", texts)
+	}
+
+	view, known := f.store.Doc().ViewFor(102)
+	if !known || view.Screen != store.ScreenMenu {
+		t.Fatalf("the chat's one message holds %+v", view)
+	}
+}
+
+// TestEveryScreenIsAnEditOfTheSameMessage is decision 7's navigation: nothing
+// accumulates, so the second screen in a chat edits the first message instead of
+// posting a second one.
+func TestEveryScreenIsAnEditOfTheSameMessage(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.held.chat.MessageID = 11
+	f.held.chat.ChatID = 102
+
+	if err := fleet(context.Background(), f.held.chat); err != nil {
+		t.Fatalf("fleet: %v", err)
+	}
+
+	if err := jobs(context.Background(), f.held.chat); err != nil {
+		t.Fatalf("jobs: %v", err)
+	}
+
+	if sent := len(f.held.sender.sent); sent != 1 {
+		t.Fatalf("%d messages were posted, want 1: %v", sent, f.held.sender.sent)
+	}
+
+	if edits := len(f.held.sender.edits); edits != 1 {
+		t.Fatalf("%d edits were made, want 1", edits)
+	}
+
+	if f.held.sender.edits[0].MessageID != f.held.sender.posted[0] {
+		t.Fatal("the second screen did not edit the message the first one posted")
+	}
+}
+
+// TestTheSeedWritesTheFirstAdminOnce is the settings-then-store rule: admin_user_id
+// names the person who can admit everybody else, and once written the store is the
+// editor — a restart must not bring back an admin somebody removed.
+func TestTheSeedWritesTheFirstAdminOnce(t *testing.T) {
+	f := newFixture(t)
+
+	if err := f.auth.Seed(2); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if !f.auth.Admin(2) {
+		t.Fatal("the first admin was not written")
+	}
+
+	if err := f.auth.RemoveMember(2, 2); err == nil {
+		t.Fatal("the only admin was removed")
+	}
+
+	if err := f.auth.Seed(2); err != nil {
+		t.Fatalf("seed again: %v", err)
+	}
+
+	if !f.auth.Admin(2) {
+		t.Fatal("a second start dropped the admin it had already written")
+	}
+}
+
+// TestAMemberCanBeRemovedAndIsRefusedOnTheNextMessage is the live re-check: no
+// cached allowlist stands between a removal and the next message from that person.
+func TestAMemberCanBeRemovedAndIsRefusedOnTheNextMessage(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	if err := f.auth.AddMember(3, "Robin", store.RoleMember, 2); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	if err := f.auth.RemoveMember(3, 2); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	f.runner.handle(context.Background(), fleetUpdate(1, 3, "private"))
+
+	if _, known := f.store.Doc().RequestByID(3); !known {
+		t.Fatal("a removed person was not sent to the door")
+	}
+}

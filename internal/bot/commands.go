@@ -1,0 +1,365 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/nothingmn/telegram-printer-farm/internal/store"
+	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
+)
+
+// Register adds the commands this bot answers.
+//
+// It is the whole menu: /start, /fleet, /jobs, /alerts, /people and /help. There
+// is deliberately no /pause, /resume or /stop — a command that needs a printer
+// argument is a command somebody will typo, and Telegram's command box
+// autocompletes a bare /stop, which is a destructive action behind an
+// autocomplete. Those live behind buttons that exist only when the printer
+// accepts the verb.
+func Register(registry *Registry) error {
+	commands := []Command{
+		{
+			Name:    "start",
+			Usage:   "/start — the menu, and the way in",
+			Summary: "The menu: fleet, jobs, alerts, people, help",
+			Menu:    true,
+			Run:     start,
+		},
+		{
+			Name:    "fleet",
+			Usage:   "/fleet — every printer, one line each",
+			Summary: "Every printer: its state, progress and time left",
+			Menu:    true,
+			Run:     fleet,
+		},
+		{
+			Name:    "jobs",
+			Usage:   "/jobs — the last prints that ended",
+			Summary: "The last ten prints that ended",
+			Menu:    true,
+			Run:     jobs,
+		},
+		{
+			Name:    "alerts",
+			Usage:   "/alerts — how loud this chat is",
+			Summary: "Everything, errors only, or off, in this chat",
+			Menu:    true,
+			Run:     alerts,
+		},
+		{
+			Name:    "people",
+			Usage:   "/people — who may use this bot (admins only)",
+			Summary: "Who is waiting and who is in — admins only",
+			Menu:    true,
+			Run:     people,
+		},
+		{
+			Name:    "help",
+			Usage:   "/help — what this bot is, and why a button is missing",
+			Summary: "What this bot answers and who may press what",
+			Menu:    true,
+			Run:     help,
+		},
+	}
+
+	for _, command := range commands {
+		if err := registry.Add(command); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// start is both the door and the menu.
+//
+// An allowed person gets the menu as a keyboard. A stranger never reaches here:
+// the runner answers a message from somebody the allowlist does not hold with the
+// join-request path, which is the other outcome of the same message. One handler
+// and one command, two doors — because "start" is the only thing a person who has
+// just found a bot knows how to type.
+func start(_ context.Context, chat *Chat) error {
+	return chat.Paint(Static(MenuPage(chat.FarmName)))
+}
+
+// fleet draws every printer this module may see.
+func fleet(_ context.Context, chat *Chat) error {
+	if chat.Farm == nil {
+		return chat.Say("No printer has been read yet. This Connect instance may know none.")
+	}
+
+	return chat.Paint(Static(FleetPage(chat.FarmName, chat.Farm.Snapshots(), chat.Now)))
+}
+
+// jobs draws the last prints that ended, newest first.
+//
+// The read is one host call and it happens on the send queue's goroutine, inside
+// the builder: /jobs is a screen somebody asked for, not a notification, and a
+// handler that waited on the host would hold up the next update.
+func jobs(_ context.Context, chat *Chat) error {
+	return chat.Paint(func(ctx context.Context) (Page, error) {
+		held, err := chat.Farm.History(ctx, historyLimit)
+		if err != nil {
+			chat.Logf("the job history could not be read: %v", err)
+
+			return Page{
+				Screen: store.ScreenJobs,
+				Text:   "The prints that ended could not be read from the server: " + err.Error(),
+				Keys:   keyboard([]telegram.InlineKeyboardButton{back("fl", "‹ Farm")}),
+			}, nil
+		}
+
+		return JobsPage(held, chat.Now), nil
+	})
+}
+
+// historyLimit is how many ended prints /jobs draws. Ten is what one thumb reads
+// and what the operator asked for.
+const historyLimit = 10
+
+// alerts draws how loud this chat is, and the three buttons that change it.
+func alerts(_ context.Context, chat *Chat) error {
+	return chat.Paint(Static(AlertsPage(chat.Doc().Volume(chat.ChatID))))
+}
+
+// people is an admin's screen: who is waiting, who is in, and the buttons that
+// change both. A member gets a plain refusal, and the refusal is logged, because
+// "somebody tried an admin button" is a thing an operator may want to know.
+func people(_ context.Context, chat *Chat) error {
+	if !chat.Doc().IsAdmin(chat.User.ID) {
+		chat.Logf("user %d pressed %s: not an admin, so refused", chat.User.ID, "/people")
+
+		return chat.Say("Only an admin may see or change who uses this bot.")
+	}
+
+	return chat.Paint(Static(peoplePageOf(chat.Doc(), chat.Now)))
+}
+
+// peoplePageOf renders the admin screen from one document.
+func peoplePageOf(doc store.Document, at time.Time) Page {
+	return PeoplePage(doc.PendingRequests(at), doc.PeopleList())
+}
+
+// help says what this bot is, who may press what, and why a button is missing.
+func help(_ context.Context, chat *Chat) error {
+	return chat.Paint(Static(HelpPage(chat.FarmName, chat.Guard, chat.Store != nil)))
+}
+
+// card paints one printer's card, and is what a name button and a notification's
+// [Card] button both open.
+func card(chat *Chat, code string) error {
+	return chat.Paint(func(ctx context.Context) (Page, error) {
+		snapshot, known := Resolve(code, chat.Farm.Snapshots())
+		if !known {
+			return gonePage(chat.FarmName), nil
+		}
+
+		device, err := chat.Farm.Record(ctx, snapshot.ID)
+		if err != nil {
+			chat.Logf("printer %s could not be read: %v", snapshot.ID, err)
+
+			return Page{
+				Screen: store.ScreenCard,
+				Text:   nameOf(snapshot) + " — the server could not answer for this printer: " + err.Error(),
+				Keys: keyboard(
+					[]telegram.InlineKeyboardButton{btn("⟳ Refresh", "c:"+code)},
+					[]telegram.InlineKeyboardButton{back("fl", "‹ Farm")},
+				),
+				Device: snapshot.ID,
+			}, nil
+		}
+
+		return CardPage(snapshot, device, chat.Guard), nil
+	})
+}
+
+// refresh redraws the screen the chat's message is already on.
+//
+// It is the one button that is a function of what the message holds rather than of
+// what was pressed, so a card refreshes as a card and people refreshes as people.
+func refresh(chat *Chat) error {
+	held, known := chat.Board.View(chat.ChatID)
+	if !known {
+		return fleet(context.Background(), chat)
+	}
+
+	switch held.Screen {
+	case store.ScreenCard:
+		if held.Device != "" {
+			return card(chat, Code(held.Device))
+		}
+
+	case store.ScreenPeople:
+		return people(context.Background(), chat)
+
+	case store.ScreenAlerts:
+		return alerts(context.Background(), chat)
+
+	case store.ScreenJobs:
+		return jobs(context.Background(), chat)
+
+	case store.ScreenStop:
+		// A redraw of a confirmation mints nothing: the nonce it was drawn with
+		// is the only one that can stop anything, so the card is the honest
+		// screen to come back to.
+		if held.Device != "" {
+			return card(chat, Code(held.Device))
+		}
+
+	case store.ScreenPerson:
+		return personPage(chat, held.Person)
+	}
+
+	return fleet(context.Background(), chat)
+}
+
+// personPage shows one admitted person.
+func personPage(chat *Chat, id int64) error {
+	doc := chat.Doc()
+
+	person, known := doc.PersonByID(id)
+	if !known {
+		return chat.Say("That person is not on the list any more.")
+	}
+
+	lastAdmin := person.IsAdmin() && len(doc.Admins()) == 1
+
+	return chat.Paint(Static(PersonPage(person, lastAdmin)))
+}
+
+// mute silences one printer in this chat, and says so.
+func mute(chat *Chat, code string) error {
+	snapshot, known := Resolve(code, chat.Farm.Snapshots())
+	if !known {
+		return chat.Say("That printer is not one I can see any more, so there is nothing to mute.")
+	}
+
+	err := chat.Update(func(doc *store.Document) error {
+		doc.Mute(chat.ChatID, snapshot.ID, chat.Now.UTC())
+
+		return nil
+	})
+	if err != nil {
+		return chat.Sayf("That printer could not be muted: %v", err)
+	}
+
+	chat.Logf("chat %d muted printer %s", chat.ChatID, snapshot.ID)
+
+	return chat.Say(nameOf(snapshot) + " is muted in this chat. The board still shows it; only the " +
+		"notifications stop.")
+}
+
+// setVolume records one chat's alert volume.
+func setVolume(chat *Chat, volume string) error {
+	if !store.ValidVolume(volume) {
+		return chat.Say("That is not a volume this bot has.")
+	}
+
+	err := chat.Update(func(doc *store.Document) error {
+		return doc.SetVolume(chat.ChatID, volume)
+	})
+	if err != nil {
+		return chat.Sayf("That could not be saved: %v", err)
+	}
+
+	chat.Logf("chat %d is on alerts: %s", chat.ChatID, volume)
+
+	return chat.Paint(Static(AlertsPage(volume)))
+}
+
+// letIn approves one waiting request.
+func letIn(chat *Chat, id int64) error {
+	if !chat.Doc().IsAdmin(chat.User.ID) {
+		chat.Logf("user %d pressed let-in for %d: not an admin, so refused", chat.User.ID, id)
+
+		return chat.Say("Only an admin may let somebody in.")
+	}
+
+	var admitted store.Person
+
+	err := chat.Update(func(doc *store.Document) error {
+		var inner error
+
+		admitted, inner = doc.ApproveRequest(id, chat.User.ID, store.RoleMember, chat.Now.UTC())
+
+		return inner
+	})
+	if err != nil {
+		chat.Logf("the request from %d could not be approved: %v", id, err)
+
+		return chat.Paint(Static(peoplePageOf(chat.Doc(), chat.Now)))
+	}
+
+	chat.Logf("user %d let person %d in", chat.User.ID, admitted.ID)
+
+	// The new member hears it from the bot, in their own chat: a bot may only
+	// message somebody who has already started a conversation with it, which is
+	// why the welcome is queued and a failure is a log line rather than a
+	// refusal of the approval the admin gave.
+	if chat.Door != nil {
+		welcome := chat.Door.Welcome(admitted)
+
+		if err := chat.Queue.Enqueue(admitted.ID, func(ctx context.Context) (telegram.Message, error) {
+			return chat.Client.SendMessage(ctx, telegram.SendMessageParams{ChatID: admitted.ID, Text: welcome})
+		}); err != nil {
+			chat.Logf("the welcome to %d was not queued: %v", admitted.ID, err)
+		}
+	}
+
+	return chat.Paint(Static(peoplePageOf(chat.Doc(), chat.Now)))
+}
+
+// deny refuses one waiting request.
+func deny(chat *Chat, id int64) error {
+	if !chat.Doc().IsAdmin(chat.User.ID) {
+		chat.Logf("user %d pressed deny for %d: not an admin, so refused", chat.User.ID, id)
+
+		return chat.Say("Only an admin may turn somebody away.")
+	}
+
+	err := chat.Update(func(doc *store.Document) error {
+		return doc.DenyRequest(id, chat.User.ID, chat.Now.UTC())
+	})
+	if err != nil {
+		chat.Logf("the request from %d could not be refused: %v", id, err)
+	} else {
+		chat.Logf("user %d denied person %d", chat.User.ID, id)
+	}
+
+	return chat.Paint(Static(peoplePageOf(chat.Doc(), chat.Now)))
+}
+
+// removePerson takes somebody off the list.
+func removePerson(chat *Chat, id int64) error {
+	if !chat.Doc().IsAdmin(chat.User.ID) {
+		chat.Logf("user %d pressed remove for %d: not an admin, so refused", chat.User.ID, id)
+
+		return chat.Say("Only an admin may remove somebody.")
+	}
+
+	err := chat.Update(func(doc *store.Document) error {
+		return doc.RemovePerson(id, chat.User.ID, chat.Now.UTC())
+	})
+	if err != nil {
+		chat.Logf("person %d could not be removed: %v", id, err)
+
+		return chat.Say("That person could not be removed: " + err.Error())
+	}
+
+	chat.Logf("user %d removed person %d", chat.User.ID, id)
+
+	return chat.Paint(Static(peoplePageOf(chat.Doc(), chat.Now)))
+}
+
+// unknownCommand answers a slash this bot does not know.
+func unknownCommand(chat *Chat, name string) error {
+	return chat.Sayf("I do not know /%s.\n/help lists what I answer.", name)
+}
+
+// noStore is the sentence a handler gives when a screen would have to be
+// remembered and the module has nowhere to remember it.
+func noStore() string {
+	return fmt.Sprintf("This install has no writable directory (%v), so nothing can be kept between screens.",
+		store.ErrNoDirectory)
+}

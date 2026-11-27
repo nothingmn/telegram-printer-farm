@@ -1,0 +1,107 @@
+# The manifest for telegram-printer-farm: the Go process in main.go, and
+# nothing else. There is no ui block, so it draws nothing in the app.
+#
+# `prusa-connect module add` reads it out of the release and writes one
+# declaration from it.
+#
+# The namespace is absent on purpose. The host derives it from the repository
+# address the operator installed, so no module can name another module's
+# address. For this module that is com.github.aux.nothingmn.telegram-printer-farm.
+
+name: telegram-printer-farm
+# The kind the one instance is declared under. It offers the service runtime,
+# which is what a module with a process needs.
+kind: sink
+# A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
+# reports at handshake as an exact string, so a prerelease suffix here installs
+# and then never starts. A beta is a GitHub pre-release, not a version here.
+version: 0.2.0
+license: MIT
+title: Telegram printer farm
+summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, pause and resume, and stop behind a confirmation.
+codeowner: nothingmn
+# The module wire major the process half speaks.
+contract_major: 1
+# Where the fragment describing the routes is, inside this repository.
+openapi: openapi.json
+# The platforms the release ships a binary for, each a GOOS_GOARCH pair.
+platforms:
+  - linux_amd64
+  - linux_arm64
+  - darwin_arm64
+  - windows_amd64
+
+# Every setting this module reads, and there are exactly four.
+#
+# The host applies every default, writes the instance's `config:` block over it
+# key by key, and sends the result on plugin.configure before the first request
+# arrives. A key not named here is refused before the process starts, and nothing
+# in this module reads an environment variable, so this list is where an operator
+# finds every knob.
+#
+# Everything else the module must remember — who may talk to the bot, the join
+# requests waiting on an admin, each chat's one message, the getUpdates offset,
+# the bus cursor and the stop confirmations — lives in the module's own store, in
+# the directory `needs.data` asks for. It is not here on purpose: those change
+# while the module runs, and a settings save is a restart, which is a terrible
+# answer to a button press.
+options:
+  - key: bot_token
+    type: secret
+    default: ""
+    summary: The token @BotFather gave this bot, such as 123456789:AA... . Leave it empty and the module runs without Telegram, serving its routes and logging that the bot is off. It is never written to the module's own store and never appears in a log line.
+  - key: admin_user_id
+    type: string
+    default: ""
+    summary: The numeric Telegram user id of the first admin, which @userinfobot prints, such as 123456789. It is written into the module's own allowlist at the first start; from then on the list lives in the store and this setting is not read again. Leave it empty and the bot answers nobody and cannot let anybody in.
+  - key: farm_name
+    type: string
+    default: "Printer farm"
+    summary: What the bot calls this farm in its answers and on the board, such as "Garage farm".
+  - key: read_every
+    type: duration
+    default: "15s"
+    summary: How often the printer list is read, as time.ParseDuration reads a duration. From 2s to 5m. Every printer's connected flag and state tree arrive on that read, so a shorter interval is fresher readings at one host call each and a longer one is quieter.
+
+# The memory in MiB this module recommends for its process, children included.
+needs:
+  # The module's own store lives in the one writable directory the operator
+  # grants here: the allowlist, the join requests, each chat's board message, the
+  # getUpdates offset, the bus cursor and the stop confirmations. Without it the
+  # module still runs and says so; see internal/store.
+  data: true
+  memory_mib: 64
+
+# The actions this module may take as itself, with nobody behind the call.
+#
+# `observe` is the fleet: device.list, device.get, device.jobs, device.job_history
+# and bus.subscribe. `operate` is the three verbs the card sends — pause_print,
+# resume_print and stop_print — and it is asked for because the code sends them,
+# not before. TestTheManifestAsksForOperateBecauseAVerbExists holds the two
+# together: a permission nothing consumes is a false statement in the one place an
+# operator reads before granting, and a verb sent without one is a module acting
+# outside its declaration.
+permissions:
+  - observe
+  - operate
+
+# The actions this module asks the host about without taking them itself. Every
+# write route below asks `configure_resource` for the person calling it: who may
+# use this bot is a manager's decision and not a viewer's. `checks` grants
+# nothing; the host answers the question per request.
+checks:
+  - configure_resource
+
+# Every connection this module makes outside Prusa Connect. The operator reads it
+# in the install prompt and the marketplace holds the code to it. It is a
+# disclosure and not a firewall: nothing enforces it at run time, which is why
+# `sends` has to be literally true.
+#
+# A hostname and never an IP: api.telegram.org is geo-routed and its addresses
+# move. 443 is the only port this process dials, and it dials it with HTTPS.
+egress:
+  - host: api.telegram.org
+    ports: [443]
+    from: process
+    why: Polls for commands and button presses, and sends the farm board and notifications. Outbound only; the module serves no webhook and listens on no port of its own.
+    sends: Printer names, state words, progress, time left, file names, and the numeric ids and display names of the people the operator admitted. The bot token travels in the request path.

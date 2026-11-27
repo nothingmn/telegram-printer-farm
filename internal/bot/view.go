@@ -1,0 +1,754 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
+
+	"github.com/nothingmn/telegram-printer-farm/internal/printer"
+	"github.com/nothingmn/telegram-printer-farm/internal/store"
+	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
+)
+
+// Page is one screen: what it says, what it offers, and which printer or person
+// it is about.
+//
+// A screen is never posted twice. Its fields are what the board remembers when
+// it edits this chat's one message, so a Refresh redraws the screen that is
+// already there rather than starting over.
+type Page struct {
+	// Screen is the word the store keeps for what this message draws.
+	Screen string
+	// Text is the message body: plain text, no parse mode.
+	Text string
+	// Keys is the keyboard under it, and nil for a screen with no buttons.
+	Keys *telegram.InlineKeyboardMarkup
+	// Device is the printer a card or a confirmation is about.
+	Device string
+	// Person is the person a person screen is about.
+	Person int64
+}
+
+// Builder builds one screen, and runs on the send queue's goroutine, so it may
+// make host calls. That is deliberate: a handler that read a printer on the poll
+// goroutine would hold up the next update, and the host's own deadline on a call
+// into this module is ten seconds.
+type Builder func(ctx context.Context) (Page, error)
+
+// Static is a builder for a screen that needs no read.
+func Static(page Page) Builder {
+	return func(context.Context) (Page, error) { return page, nil }
+}
+
+// ---- keys ----------------------------------------------------------------
+
+// btn is one inline key: what a person reads, and the callback data behind it.
+func btn(text, data string) telegram.InlineKeyboardButton {
+	return telegram.InlineKeyboardButton{Text: text, CallbackData: data}
+}
+
+// keyboard lays out rows.
+func keyboard(rows ...[]telegram.InlineKeyboardButton) *telegram.InlineKeyboardMarkup {
+	kept := make([][]telegram.InlineKeyboardButton, 0, len(rows))
+
+	for _, row := range rows {
+		if len(row) > 0 {
+			kept = append(kept, row)
+		}
+	}
+
+	if len(kept) == 0 {
+		return nil
+	}
+
+	return &telegram.InlineKeyboardMarkup{InlineKeyboard: kept}
+}
+
+// back is the one way out of a screen, and the reason a chat never accumulates
+// messages: it edits the message that is already there.
+func back(data, text string) telegram.InlineKeyboardButton {
+	if text == "" {
+		text = "‹ Farm"
+	}
+
+	return btn(text, data)
+}
+
+// clipText shortens a button label. The name a person reads is shortened for
+// the key and never for the callback data, which carries a code instead.
+func clipText(text string, limit int) string {
+	runes := []rune(strings.TrimSpace(text))
+
+	if len(runes) <= limit {
+		return string(runes)
+	}
+
+	return string(runes[:limit-1]) + "…"
+}
+
+// ---- the menu ------------------------------------------------------------
+
+// MenuPage is what /start answers an allowed person with: the commands as
+// buttons, so a phone never has to type a slash.
+func MenuPage(farmName string) Page {
+	return Page{
+		Screen: store.ScreenMenu,
+		Text: farmName + " is here.\n\nEverything this bot does is a button below, " +
+			"or the same command typed with a slash.",
+		Keys: keyboard(
+			[]telegram.InlineKeyboardButton{btn("Fleet", "fl"), btn("Jobs", "jb")},
+			[]telegram.InlineKeyboardButton{btn("Alerts", "al"), btn("People", "pp"), btn("Help", "hp")},
+		),
+	}
+}
+
+// ---- the fleet -----------------------------------------------------------
+
+// FleetPage draws every printer the module may see, one line each.
+//
+// The line obeys the reading rules internal/printer exists for: a printer that is
+// connected and fresh says what it is doing in the present tense with the numbers
+// the live readings will hand over, and a printer nothing has been heard from
+// says "not reporting" and how long, rather than repeating a progress that
+// stopped moving an hour ago.
+func FleetPage(farmName string, snapshots []printer.Snapshot, at time.Time) Page {
+	if len(snapshots) == 0 {
+		return Page{
+			Screen: store.ScreenFleet,
+			Text: farmName + " — no printers yet.\n\n" +
+				"This Connect instance knows none, or this module has not read them yet.",
+			Keys: keyboard([]telegram.InlineKeyboardButton{btn("⟳ Refresh", "rf")}),
+		}
+	}
+
+	reporting := 0
+
+	lines := make([]string, 0, len(snapshots)+1)
+
+	for _, snapshot := range snapshots {
+		if !snapshot.Stale && snapshot.Connected {
+			reporting++
+		}
+
+		lines = append(lines, fleetLine(snapshot, at))
+	}
+
+	header := fmt.Sprintf("%s · %d of %s reporting · %s",
+		farmName, reporting, plural(len(snapshots), "printer"), at.UTC().Format("15:04")+" UTC")
+
+	text := header + "\n" + strings.Join(lines, "\n")
+
+	return Page{
+		Screen: store.ScreenFleet,
+		Text:   trim(text),
+		Keys:   fleetKeys(snapshots),
+	}
+}
+
+// fleetLine is one printer's line: its name, then what it is doing or why it
+// cannot say.
+func fleetLine(snapshot printer.Snapshot, at time.Time) string {
+	name := nameOf(snapshot)
+
+	switch {
+	case !snapshot.Connected:
+		return name + " — not reporting (" + duration(snapshot.Age) + ")"
+	case snapshot.Stale:
+		return name + " — not reporting (" + duration(snapshot.Age) + ")"
+	}
+
+	if snapshot.Terminal() {
+		line := name + " — " + wordOf(snapshot)
+
+		if progress := snapshot.Job.Progress; progress.Known {
+			line += " at " + percent(progress.Value) + "%"
+		}
+
+		return line + " (" + age(snapshot.Age) + ")"
+	}
+
+	if progress, ok := snapshot.LiveProgress(); ok {
+		line := name + " — " + wordOf(snapshot) + " " + percent(progress) + "%"
+
+		if left, known := snapshot.LiveRemaining(); known {
+			line += ", " + duration(left) + " left"
+		}
+
+		return line
+	}
+
+	return name + " — " + wordOf(snapshot)
+}
+
+// fleetKeys is one button per printer, two to a row, each displaying the name and
+// carrying its short stable id.
+func fleetKeys(snapshots []printer.Snapshot) *telegram.InlineKeyboardMarkup {
+	rows := make([][]telegram.InlineKeyboardButton, 0, len(snapshots)/2+2)
+	row := make([]telegram.InlineKeyboardButton, 0, 2)
+
+	for _, snapshot := range snapshots {
+		row = append(row, btn(clipText(nameOf(snapshot), 28), "c:"+Code(snapshot.ID)))
+
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = make([]telegram.InlineKeyboardButton, 0, 2)
+		}
+	}
+
+	rows = append(rows, row)
+	rows = append(rows, []telegram.InlineKeyboardButton{btn("⟳ Refresh", "rf")})
+
+	return keyboard(rows...)
+}
+
+// ---- one printer ---------------------------------------------------------
+
+// CardPage draws one printer: what it is doing, what is loaded, how far it has
+// got, and the controls its state actually accepts.
+//
+// The buttons are a function of the guard and the printer's declared
+// capabilities, never a hardcoded list: a printer that does not accept
+// pause_print in the state it is in does not get a Pause button, and one that
+// accepts neither pause nor resume gets neither.
+func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard) Page {
+	name := nameOf(snapshot)
+	state := strings.ToLower(strings.TrimSpace(stateOf(device)))
+
+	header := name + " — " + state
+
+	lines := []string{header}
+
+	if detail := cardDetail(snapshot); detail != "" {
+		lines = append(lines, detail)
+	}
+
+	if temperatures := cardTemperatures(snapshot); temperatures != "" {
+		lines = append(lines, temperatures)
+	}
+
+	if !snapshot.Connected || snapshot.Stale {
+		lines = append(lines, "last heard "+age(snapshot.Age))
+	}
+
+	rows := [][]telegram.InlineKeyboardButton{cardActions(snapshot, device, guard)}
+
+	rows = append(rows, []telegram.InlineKeyboardButton{
+		btn("⟳ Refresh", "rf"),
+		back("fl", "‹ Farm"),
+	})
+
+	return Page{
+		Screen: store.ScreenCard,
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys:   keyboard(rows...),
+		Device: snapshot.ID,
+	}
+}
+
+// cardDetail is the job line: the file, the material, how far it has got and how
+// long is left — each only when the reading is live.
+func cardDetail(snapshot printer.Snapshot) string {
+	parts := make([]string, 0, 4)
+
+	if file := jobFile(snapshot); file != "" {
+		parts = append(parts, file)
+	}
+
+	if material := snapshot.Material; material.Known && strings.TrimSpace(material.Value) != "" {
+		parts = append(parts, material.Value)
+	}
+
+	if progress, ok := snapshot.LiveProgress(); ok {
+		parts = append(parts, percent(progress)+"%")
+	}
+
+	if left, ok := snapshot.LiveRemaining(); ok {
+		parts = append(parts, duration(left)+" left")
+	}
+
+	if len(parts) == 0 {
+		return ""
+	}
+
+	return strings.Join(parts, " · ")
+}
+
+// cardTemperatures is the one line of numbers a person glances at, and only the
+// readings the printer actually reported.
+func cardTemperatures(snapshot printer.Snapshot) string {
+	readings := make([]string, 0, 3)
+
+	if now, target := snapshot.Nozzle.Now, snapshot.Nozzle.Target; now.Known {
+		held := fmt.Sprintf("%.0f", now.Value)
+		if target.Known {
+			held += fmt.Sprintf("/%.0f", target.Value)
+		}
+
+		readings = append(readings, "nozzle "+held+" °C")
+	}
+
+	if now, target := snapshot.Bed.Now, snapshot.Bed.Target; now.Known {
+		held := fmt.Sprintf("%.0f", now.Value)
+		if target.Known {
+			held += fmt.Sprintf("/%.0f", target.Value)
+		}
+
+		readings = append(readings, "bed "+held+" °C")
+	}
+
+	if z := snapshot.AxisZ; z.Known {
+		readings = append(readings, fmt.Sprintf("z %.1f mm", z.Value))
+	}
+
+	return strings.Join(readings, " · ")
+}
+
+// cardActions is the row of controls, derived from the guard.
+func cardActions(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard) []telegram.InlineKeyboardButton {
+	code := Code(snapshot.ID)
+	state := stateOf(device)
+
+	keys := make([]telegram.InlineKeyboardButton, 0, 3)
+
+	if guard.AcceptsVerb(device.Capabilities, device.Driver, state, VerbPause) {
+		keys = append(keys, btn("Pause", "pa:"+code))
+	}
+
+	if guard.AcceptsVerb(device.Capabilities, device.Driver, state, VerbResume) {
+		keys = append(keys, btn("Resume", "rs:"+code))
+	}
+
+	if guard.AcceptsVerb(device.Capabilities, device.Driver, state, VerbStop) {
+		keys = append(keys, btn("Stop", "st:"+code))
+	}
+
+	return keys
+}
+
+// jobFile is what a person calls the file being printed, without the path the
+// machine keeps it at.
+func jobFile(snapshot printer.Snapshot) string {
+	for _, held := range []printer.Reading[string]{snapshot.Job.Display, snapshot.Job.Path} {
+		if !held.Known {
+			continue
+		}
+
+		name := strings.TrimSpace(held.Value)
+		if slash := strings.LastIndexAny(name, `/\`); slash >= 0 {
+			name = name[slash+1:]
+		}
+
+		if name != "" {
+			return name
+		}
+	}
+
+	return ""
+}
+
+// ---- the stop confirmation -----------------------------------------------
+
+// StopPage is the in-place confirmation a destructive action earns.
+//
+// It states the cost in the operator's own units — how far the print has got,
+// how long is left, what is loaded — because "are you sure?" is a speed bump and
+// not a confirmation. The confirm key carries a nonce that dies in sixty
+// seconds: callback_data lives for ever in a chat's history, and a Stop button
+// from Tuesday is pressable on Friday.
+func StopPage(snapshot printer.Snapshot, device deviceapi.Device, nonce string) Page {
+	lines := []string{
+		"Stop the print on " + nameOf(snapshot) + "?",
+		"",
+	}
+
+	parts := make([]string, 0, 3)
+
+	if file := jobFile(snapshot); file != "" {
+		parts = append(parts, file)
+	}
+
+	if progress, ok := snapshot.LiveProgress(); ok {
+		parts = append(parts, percent(progress)+"% done")
+	}
+
+	if left, ok := snapshot.LiveRemaining(); ok {
+		parts = append(parts, duration(left)+" left")
+	}
+
+	if material := snapshot.Material; material.Known && strings.TrimSpace(material.Value) != "" {
+		parts = append(parts, material.Value+" loaded")
+	}
+
+	if len(parts) > 0 {
+		lines = append(lines, strings.Join(parts, " · "))
+	}
+
+	lines = append(lines, "Stopping cannot be undone: the part on the bed is lost and the "+
+		"material already laid down with it.")
+
+	return Page{
+		Screen: store.ScreenStop,
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys: keyboard(
+			[]telegram.InlineKeyboardButton{
+				btn("Stop it", "sy:"+nonce),
+				btn("Keep printing", "sn"),
+			},
+			[]telegram.InlineKeyboardButton{back("fl", "‹ Farm")},
+		),
+		Device: snapshot.ID,
+	}
+}
+
+// ---- the prints that ended ----------------------------------------------
+
+// JobsPage draws the last prints that ended, newest first.
+func JobsPage(jobs []deviceapi.Job, now time.Time) Page {
+	if len(jobs) == 0 {
+		return Page{
+			Screen: store.ScreenJobs,
+			Text:   "No print has ended yet on any printer this module may see.",
+			Keys:   keyboard([]telegram.InlineKeyboardButton{back("fl", "‹ Farm")}),
+		}
+	}
+
+	lines := make([]string, 0, len(jobs)+1)
+	lines = append(lines, "Prints that ended")
+
+	for _, job := range jobs {
+		lines = append(lines, jobLine(job, now))
+	}
+
+	return Page{
+		Screen: store.ScreenJobs,
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys:   keyboard([]telegram.InlineKeyboardButton{back("fl", "‹ Farm")}),
+	}
+}
+
+// jobLine is one ended print. `unknown` is its own sentence and never "failed".
+func jobLine(job deviceapi.Job, now time.Time) string {
+	name := jobFileName(job)
+	if name == "" {
+		name = "a print"
+	}
+
+	when := ""
+
+	if job.Ended != nil && !job.Ended.IsZero() {
+		when = " · " + age(now.Sub(job.Ended.UTC()))
+	}
+
+	switch job.Outcome {
+	case "finished":
+		line := "✔ " + name + " · finished"
+
+		if job.Ended != nil && !job.Started.IsZero() {
+			line += " · " + duration(job.Ended.Sub(job.Started))
+		}
+
+		return line + when
+	case "failed":
+		return fmt.Sprintf("✖ %s · failed · %.0f%% done%s", name, clampPercent(job.Progress), when)
+	case "cancelled":
+		return fmt.Sprintf("✖ %s · cancelled · %.0f%% done%s", name, clampPercent(job.Progress), when)
+	case "unknown", "":
+		return fmt.Sprintf("? %s · I don't know how it ended · %.0f%% done%s",
+			name, clampPercent(job.Progress), when)
+	}
+
+	return "? " + name + " · " + job.Outcome + when
+}
+
+// jobFileName is what a person calls one print's file.
+func jobFileName(job deviceapi.Job) string {
+	for _, held := range []string{job.DisplayName, job.Path} {
+		name := strings.TrimSpace(held)
+		if slash := strings.LastIndexAny(name, `/\`); slash >= 0 {
+			name = name[slash+1:]
+		}
+
+		if name != "" {
+			return name
+		}
+	}
+
+	return ""
+}
+
+// clampPercent holds a progress to the range a progress can have.
+func clampPercent(value float64) float64 {
+	switch {
+	case value < 0:
+		return 0
+	case value > 100:
+		return 100
+	}
+
+	return value
+}
+
+// ---- alerts --------------------------------------------------------------
+
+// AlertsPage is how loud one chat is.
+func AlertsPage(volume string) Page {
+	line := "Alerts in this chat: " + volumeWord(volume) + "."
+
+	switch volume {
+	case store.VolumeErrors:
+		line += "\n\nA print that failed, one nobody can say the end of, and a printer that needs you."
+	case store.VolumeOff:
+		line += "\n\nNothing is sent here. The board still answers when somebody asks."
+	default:
+		line += "\n\nA print starting, one ending, and a printer that needs you."
+	}
+
+	mark := func(word, value string) telegram.InlineKeyboardButton {
+		if value == volume {
+			return btn("• "+word, "alv:"+value)
+		}
+
+		return btn(word, "alv:"+value)
+	}
+
+	return Page{
+		Screen: store.ScreenAlerts,
+		Text:   line,
+		Keys: keyboard(
+			[]telegram.InlineKeyboardButton{
+				mark("Everything", store.VolumeAll),
+				mark("Errors only", store.VolumeErrors),
+				mark("Off", store.VolumeOff),
+			},
+			[]telegram.InlineKeyboardButton{back("fl", "‹ Farm")},
+		),
+	}
+}
+
+// volumeWord is one volume as a sentence reads it.
+func volumeWord(volume string) string {
+	switch volume {
+	case store.VolumeErrors:
+		return "errors only"
+	case store.VolumeOff:
+		return "off"
+	default:
+		return "everything"
+	}
+}
+
+// ---- people --------------------------------------------------------------
+
+// PeoplePage is who is waiting and who is in. It is an admin's screen: the
+// handler that calls it has already asked the store whether the person pressing
+// is an admin.
+func PeoplePage(pending []store.Request, people []store.Person) Page {
+	lines := make([]string, 0, len(pending)+len(people)+4)
+
+	if len(pending) == 0 {
+		lines = append(lines, "Nobody is waiting to be let in.")
+	} else {
+		lines = append(lines, "Waiting:")
+
+		for _, request := range pending {
+			lines = append(lines, "  "+describeRequest(request))
+		}
+	}
+
+	lines = append(lines, "", "In:")
+
+	if len(people) == 0 {
+		lines = append(lines, "  nobody yet")
+	}
+
+	for _, person := range people {
+		role := "member"
+		if person.IsAdmin() {
+			role = "admin"
+		}
+
+		lines = append(lines, "  "+personName(person)+" — "+role)
+	}
+
+	rows := make([][]telegram.InlineKeyboardButton, 0, len(pending)+len(people)/2+2)
+
+	for _, request := range pending {
+		name := clipText(requestName(request), 16)
+
+		rows = append(rows, []telegram.InlineKeyboardButton{
+			btn("Let in "+name, fmt.Sprintf("lt:%d", request.ID)),
+			btn("Deny "+name, fmt.Sprintf("dn:%d", request.ID)),
+		})
+	}
+
+	row := make([]telegram.InlineKeyboardButton, 0, 2)
+
+	for _, person := range people {
+		row = append(row, btn(clipText(personName(person), 28), fmt.Sprintf("pm:%d", person.ID)))
+
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = make([]telegram.InlineKeyboardButton, 0, 2)
+		}
+	}
+
+	rows = append(rows, row)
+	rows = append(rows, []telegram.InlineKeyboardButton{back("fl", "‹ Farm")})
+
+	return Page{
+		Screen: store.ScreenPeople,
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys:   keyboard(rows...),
+	}
+}
+
+// PersonPage is one admitted person, with the one thing that can be done to
+// them. lastAdmin says the removal would leave the farm with nobody who can admit
+// anybody, which the store refuses.
+func PersonPage(person store.Person, lastAdmin bool) Page {
+	role := "member"
+	if person.IsAdmin() {
+		role = "admin"
+	}
+
+	lines := []string{personName(person) + " — " + role}
+
+	if handle := strings.TrimSpace(person.Username); handle != "" {
+		lines = append(lines, "@"+handle)
+	}
+
+	lines = append(lines, fmt.Sprintf("id %d", person.ID))
+
+	if !person.AddedAt.IsZero() {
+		when := person.AddedAt.UTC().Format("2 Jan 2006 15:04") + " UTC"
+
+		if person.AddedBy != 0 {
+			lines = append(lines, fmt.Sprintf("let in by %d on %s", person.AddedBy, when))
+		} else {
+			lines = append(lines, "let in on "+when)
+		}
+	}
+
+	if lastAdmin {
+		lines = append(lines, "This is the last admin, so they cannot be removed: "+
+			"a farm with no admin is one nobody can let anybody into again.")
+	}
+
+	return Page{
+		Screen: store.ScreenPerson,
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys: keyboard(
+			[]telegram.InlineKeyboardButton{
+				btn("Remove", fmt.Sprintf("prm:%d", person.ID)),
+				back("pp", "‹ People"),
+			},
+		),
+		Person: person.ID,
+	}
+}
+
+// stateOf reads the state word out of a device record's state tree. It is the
+// value the guard's table is keyed by, and it is read live from the record rather
+// than from a reading with an age: whether a printer accepts a verb is a fact
+// about now.
+func stateOf(device deviceapi.Device) string {
+	raw, ok := device.State[printer.PathState]
+	if !ok {
+		return ""
+	}
+
+	var word string
+
+	if err := json.Unmarshal(raw, &word); err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(word)
+}
+
+// requestName is what a button calls somebody waiting.
+func requestName(request store.Request) string {
+	if name := strings.TrimSpace(request.Name); name != "" {
+		return name
+	}
+
+	return fmt.Sprintf("%d", request.ID)
+}
+
+// personName is what a screen calls an admitted person.
+func personName(person store.Person) string {
+	if name := strings.TrimSpace(person.Name); name != "" {
+		return name
+	}
+
+	if handle := strings.TrimSpace(person.Username); handle != "" {
+		return "@" + handle
+	}
+
+	return fmt.Sprintf("%d", person.ID)
+}
+
+// ---- help ----------------------------------------------------------------
+
+// HelpPage says what this bot is, who may press what, and why a button is
+// missing — which is the question a screen that changes with printer state
+// creates.
+func HelpPage(farmName string, guard *Guard, stored bool) Page {
+	lines := []string{
+		farmName + " — a Telegram front for the printers this Connect instance shows this module.",
+		"",
+		"/start   the menu",
+		"/fleet   every printer, one line each",
+		"/jobs    the last prints that ended",
+		"/alerts  how loud this chat is",
+		"/people  who may use this bot (admins only)",
+		"/help    this",
+		"",
+		"Everyone the farm admits may control every printer. An admin may also let somebody " +
+			"in and remove them, and only an admin sees the buttons that do it.",
+		"",
+		"Pause, Resume and Stop appear only when the printer declares the verb and the state " +
+			"it is in accepts it — the printer's own table decides, so a button that is not " +
+			"there is one the printer would refuse.",
+	}
+
+	if drivers := guard.Drivers(); len(drivers) > 0 {
+		lines = append(lines, "The state table this build holds is for the "+strings.Join(drivers, ", ")+
+			" driver, read from the server on "+guard.CapturedAt()+".")
+	} else {
+		lines = append(lines, "This build holds no state table, so no printer gets a control here.")
+	}
+
+	lines = append(lines, "",
+		"There is no snapshot button. A module cannot be handed a live still from a camera, "+
+			"and this build does not read Connect's recorded snapshots, so there is nothing "+
+			"for that button to show.")
+
+	if !stored {
+		lines = append(lines, "",
+			"This install has no writable directory, so nobody can be let in and the board is a "+
+				"new message each time instead of one that edits itself.")
+	}
+
+	return Page{
+		Screen: store.ScreenHelp,
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys:   keyboard([]telegram.InlineKeyboardButton{back("fl", "‹ Farm")}),
+	}
+}
+
+// ---- words ---------------------------------------------------------------
+
+// trim holds one message to what Telegram carries, and says so rather than
+// letting the call be refused.
+func trim(text string) string {
+	if len([]rune(text)) <= telegram.MaxText {
+		return text
+	}
+
+	return string([]rune(text)[:telegram.MaxText-2]) + "\n…"
+}

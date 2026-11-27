@@ -1,0 +1,40 @@
+name: Publish to Plugin Marketplace
+
+# Publishing a GitHub release whose tag ends with the version in module.yaml hands
+# that commit to the marketplace's builder. The builder builds the program for every
+# platform module.yaml declares and publishes it together with the commit's source,
+# so the marketplace knows exactly what the release was built from. A person at Prusa
+# reviews it before operators can install it.
+#
+# Pushing a branch publishes nothing. Only `release: published` starts this, and
+# creating a release is the operator's act.
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    name: Publish
+    # The builder checks prusa3d/prusa-connect out at core-ref into .core/, and this
+    # module's go.mod replaces the sdk with ./.core/sdk, so core-ref decides which
+    # SDK the published binary is built against.
+    #
+    # sdk/v0.1.0-beta.1 is the tag this repository was written and tested against,
+    # and it is the same pin wled-printer-status ships. Raising it is a change to the
+    # shipping artefact's dependency: re-run the four gates against the new tag first.
+    uses: prusa3d/prusa-connect-marketplace-publish/.github/workflows/publish.yml@v1
+    with:
+      path: .
+      core-ref: sdk/v0.1.0-beta.1
+    # The environment `release` holds PRUSA_CONNECT_EXTENSION_SIGNING_KEY, and the
+    # builder runs the publish job in it. This job does not name the environment
+    # itself, because the builder sets it.
+    #
+    # The secret is passed by name: `secrets: inherit` does not reach a workflow
+    # outside the caller's organisation.
+    secrets:
+      PRUSA_CONNECT_EXTENSION_SIGNING_KEY: ${{ secrets.PRUSA_CONNECT_EXTENSION_SIGNING_KEY }}
+    permissions:
+      contents: read
+      id-token: write     # lets the run prove which repository, workflow and builder it is
+      attestations: write # the build provenance of the archive and every binary

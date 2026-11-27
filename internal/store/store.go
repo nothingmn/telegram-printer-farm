@@ -1,0 +1,1352 @@
+// Package store is this module's own configuration: one JSON document, in the
+// writable directory the operator granted, with a schema version stamped from
+// the first commit.
+//
+// The host's settings are a startup snapshot delivered once, and a save is a
+// restart. Everything that changes while the module runs — who may talk to the
+// bot, the join requests waiting on an admin, where each chat's one message
+// lives, the long poll's place, the bus cursor, the stop confirmations — is
+// this document's business, not the manifest's.
+//
+// # The rules this package keeps
+//
+//   - One file, read whole and written whole. Never a partial patch: half a
+//     document after a power cut is a module that cannot start.
+//   - Written to a temporary file and renamed over the old one, at 0600, so a
+//     reader sees the old document or the new one and nothing between.
+//   - A document from a newer release is refused by name, quoting both
+//     numbers. Without that refusal a downgrade silently reads a document it
+//     does not understand and drops what it does not know.
+//   - The version member is read leniently so that version 0 — the same
+//     document with the member absent — can be recognised at all. Everything
+//     else is strict: an unknown key is a refusal, because a typo that parses
+//     is worse than a document that will not.
+//   - Store first, running set second. Update writes the file and only then
+//     makes the new document the one this process answers from, so a write that
+//     fails never leaves a change that looks applied and is gone at the next
+//     restart.
+package store
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Version is the schema version this release writes. Step it through the
+// upgrades table below; never jump it.
+const Version = 2
+
+// FileName is the document's name inside the granted directory.
+const FileName = "telegram-printer-farm.json"
+
+// The two roles a person may hold. There are exactly two, and the operator's
+// decision of 2026-11-27 is that there are no more: an admin may admit and
+// remove people, and a member controls every printer the module was granted.
+// There is no per-printer and no per-action permission, and this list is the
+// whole of it.
+const (
+	// RoleAdmin may admit a person, remove a person, and do everything a
+	// member may do.
+	RoleAdmin = "admin"
+	// RoleMember controls every printer and may not admit or remove anybody.
+	RoleMember = "member"
+)
+
+// The bounds the door keeps. A pending request older than RequestTTL has
+// expired without an answer, and a stranger who asks again after that is a new
+// request. MaxRequests caps what one bot will hold: twenty strangers waiting on
+// one admin is already more than a person reads.
+const (
+	RequestTTL       = 24 * time.Hour
+	MaxRequests      = 20
+	MaxConfirmations = 64
+	MaxAnnounced     = 256
+	MaxRemovals      = 64
+)
+
+// The refusals this package reports about the store itself, as opposed to what
+// a caller asked it to change.
+var (
+	// ErrNoDirectory reports a module the operator granted no writable
+	// directory. It is a supported state: such a module runs on its settings
+	// and refuses every write.
+	ErrNoDirectory = errors.New("store: the module was granted no data directory")
+
+	// ErrDuplicateChat reports a chat id the document already holds.
+	ErrDuplicateChat = errors.New("store: that chat is already the farm's chat")
+
+	// ErrNoSuchChat reports a chat id the document does not hold.
+	ErrNoSuchChat = errors.New("store: that chat is not the farm's chat")
+
+	// ErrDuplicatePerson reports a user id the allowlist already holds.
+	ErrDuplicatePerson = errors.New("store: that person is already allowed")
+
+	// ErrNoSuchPerson reports a user id the allowlist does not hold.
+	ErrNoSuchPerson = errors.New("store: that person is not allowed")
+
+	// ErrLastAdmin reports the removal of the only admin. A farm with no admin
+	// is a farm nobody can admit anybody to again.
+	ErrLastAdmin = errors.New("store: that person is the last admin")
+
+	// ErrTooManyRequests reports a full door.
+	ErrTooManyRequests = errors.New("store: too many people are already waiting")
+
+	// ErrNoSuchRequest reports a request the door does not hold.
+	ErrNoSuchRequest = errors.New("store: no such join request")
+
+	// ErrNoConfirmation reports a nonce the module does not hold, which is a
+	// button from a message this module no longer stands behind.
+	ErrNoConfirmation = errors.New("store: no such confirmation")
+
+	// ErrUnknownVolume reports an alert volume outside the closed set.
+	ErrUnknownVolume = errors.New("store: that is not an alert volume")
+)
+
+// NewerError reports a document written by a newer release. It is the refusal
+// the schema version exists for.
+type NewerError struct {
+	// Found is the version the document carries.
+	Found int
+	// This is the newest version this release reads.
+	This int
+}
+
+// Error renders the refusal naming both numbers.
+func (e *NewerError) Error() string {
+	return fmt.Sprintf("store: the document was written by a newer release (schema version %d) and this release reads up to %d",
+		e.Found, e.This)
+}
+
+// CorruptError reports a document this release cannot read at all.
+type CorruptError struct {
+	Reason string
+	Err    error
+}
+
+// Error renders what could not be read.
+func (e *CorruptError) Error() string {
+	if e.Err != nil {
+		return "store: the document cannot be read: " + e.Reason + ": " + e.Err.Error()
+	}
+
+	return "store: the document cannot be read: " + e.Reason
+}
+
+// Unwrap returns the underlying decoder error, so a caller can test it.
+func (e *CorruptError) Unwrap() error { return e.Err }
+
+// Chat is one Telegram chat the bot speaks in: the group the staff share, or
+// the operator's own DM. Notifications are sent here and the one board message
+// lives here.
+type Chat struct {
+	ID      int64     `json:"id"`
+	Title   string    `json:"title,omitempty"`
+	Kind    string    `json:"kind,omitempty"`
+	AddedAt time.Time `json:"added_at,omitempty"`
+}
+
+// Person is one human the bot answers, named by the numeric user id Telegram
+// gives them and by nothing else. A username changes and is not unique over
+// time, so the id is the identity and the words beside it are for a screen.
+type Person struct {
+	ID       int64     `json:"id"`
+	Name     string    `json:"name,omitempty"`
+	Username string    `json:"username,omitempty"`
+	Role     string    `json:"role"`
+	AddedBy  int64     `json:"added_by,omitempty"`
+	AddedAt  time.Time `json:"added_at,omitempty"`
+}
+
+// IsAdmin reports whether this person may admit and remove.
+func (p Person) IsAdmin() bool { return p.Role == RoleAdmin }
+
+// Request is one stranger waiting to be let in. A denied request is kept, with
+// DeniedAt set, so the same person asking again is not announced to every admin
+// a second time.
+type Request struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name,omitempty"`
+	Username    string     `json:"username,omitempty"`
+	ChatID      int64      `json:"chat_id,omitempty"`
+	RequestedAt time.Time  `json:"requested_at"`
+	DeniedAt    *time.Time `json:"denied_at,omitempty"`
+	DeniedBy    int64      `json:"denied_by,omitempty"`
+}
+
+// Pending reports a request nobody has answered.
+func (r Request) Pending() bool { return r.DeniedAt == nil }
+
+// Expired reports a request past its window.
+func (r Request) Expired(at time.Time) bool {
+	return at.Sub(r.RequestedAt) > RequestTTL
+}
+
+// Removal is one person taken off the allowlist, with who did it and when. A row
+// that is only deleted leaves nobody able to say who removed whom.
+type Removal struct {
+	PersonID int64 `json:"person_id"`
+	// RemovedBy is the numeric Telegram id of the admin who did it, and zero for a
+	// removal made through a route, whose caller is the host's principal rather
+	// than a person this module can name.
+	RemovedBy int64     `json:"removed_by"`
+	At        time.Time `json:"at"`
+}
+
+// View is one chat's one message: the id it was posted as, and which screen it
+// currently draws. Every navigation edits this message, so a chat holds one
+// board rather than a scroll of them.
+type View struct {
+	ChatID    int64     `json:"chat_id"`
+	MessageID int64     `json:"message_id"`
+	Screen    string    `json:"screen,omitempty"`
+	Device    string    `json:"device,omitempty"`
+	Person    int64     `json:"person,omitempty"`
+	EditedAt  time.Time `json:"edited_at,omitempty"`
+}
+
+// The screens a chat's one message can draw. They are words a callback and a
+// log line switch on, so the list is closed.
+const (
+	ScreenFleet  = "fleet"
+	ScreenCard   = "card"
+	ScreenStop   = "stop"
+	ScreenJobs   = "jobs"
+	ScreenAlerts = "alerts"
+	ScreenPeople = "people"
+	ScreenPerson = "person"
+	ScreenHelp   = "help"
+	ScreenMenu   = "menu"
+)
+
+// Confirmation is one pending destructive action: the nonce a button carries,
+// who pressed it, which chat it was pressed in, which printer and which print
+// it was drawn against, and when it dies.
+type Confirmation struct {
+	Nonce    string    `json:"nonce"`
+	ChatID   int64     `json:"chat_id"`
+	UserID   int64     `json:"user_id"`
+	DeviceID string    `json:"device_id"`
+	JobID    string    `json:"job_id,omitempty"`
+	Verb     string    `json:"verb"`
+	IssuedAt time.Time `json:"issued_at"`
+}
+
+// ConfirmationTTL is how long a stop confirmation lives. It is short because
+// callback_data survives for ever in a chat's history: a Stop button from
+// Tuesday is pressable on Friday, when the printer is running a different job.
+const ConfirmationTTL = 60 * time.Second
+
+// Expired reports a confirmation past its window.
+func (c Confirmation) Expired(at time.Time) bool { return at.Sub(c.IssuedAt) > ConfirmationTTL }
+
+// The closed set of alert volumes a chat may hold.
+const (
+	// VolumeAll announces a print starting, ending and needing a person.
+	VolumeAll = "all"
+	// VolumeErrors announces a print that ended badly and one that needs a
+	// person. It is silent on started, finished and cancelled.
+	VolumeErrors = "errors"
+	// VolumeOff announces nothing.
+	VolumeOff = "off"
+)
+
+// Valid reports whether v is a member of the closed set.
+func ValidVolume(v string) bool {
+	return v == VolumeAll || v == VolumeErrors || v == VolumeOff
+}
+
+// Alert is one chat's volume.
+type Alert struct {
+	ChatID int64  `json:"chat_id"`
+	Volume string `json:"volume"`
+}
+
+// Mute is one printer a chat does not want to hear about.
+type Mute struct {
+	ChatID   int64     `json:"chat_id"`
+	DeviceID string    `json:"device_id"`
+	At       time.Time `json:"at,omitempty"`
+}
+
+// Announced is one print transition this module has already told somebody
+// about. It is what makes a restart a baseline rather than a replay: a job whose
+// id and kind are here is not news, whatever a resumed stream hands over.
+type Announced struct {
+	DeviceID string    `json:"device_id"`
+	JobID    string    `json:"job_id"`
+	Kind     string    `json:"kind"`
+	At       time.Time `json:"at,omitempty"`
+}
+
+// Updates is where the long poll has reached.
+//
+// Next is the offset to ask for: Telegram confirms every update below it. Last
+// is the highest update id this module has finished handling.
+//
+// Two numbers rather than one because the two failures are different. The
+// offset is only advanced after an update is handled, so a crash cannot drop a
+// command; and the last handled id is written beside it, so an update the
+// server hands over twice — which it does after a restart — is not acted on
+// twice. A stop command that runs twice is not a harmless duplicate.
+type Updates struct {
+	Next int64 `json:"next_offset,omitempty"`
+	Last int64 `json:"last_handled,omitempty"`
+}
+
+// Document is the whole of this module's own configuration.
+type Document struct {
+	// SchemaVersion is the version below. It is the one member read before
+	// the shape is known.
+	SchemaVersion int `json:"schema_version"`
+
+	// Seeded records that the first admin from the settings has been written
+	// into People. A settings pane is a migration source once, not an editor.
+	Seeded bool `json:"seeded,omitempty"`
+
+	Chats         []Chat         `json:"chats,omitempty"`
+	People        []Person       `json:"people,omitempty"`
+	Removals      []Removal      `json:"removals,omitempty"`
+	Requests      []Request      `json:"requests,omitempty"`
+	Views         []View         `json:"views,omitempty"`
+	Confirmations []Confirmation `json:"confirmations,omitempty"`
+	Alerts        []Alert        `json:"alerts,omitempty"`
+	Mutes         []Mute         `json:"mutes,omitempty"`
+	Announced     []Announced    `json:"announced,omitempty"`
+	Updates       Updates        `json:"updates,omitempty"`
+
+	// Cursor is the bus's resume cursor. An empty one starts at the head of
+	// the stream, which is what a first start wants and an old one must not
+	// silently become a replay.
+	Cursor string `json:"cursor,omitempty"`
+
+	// Seen is when this module last knew the fleet was reconciled. It is the
+	// from-bound of the one catch-up read after a lost cursor.
+	Seen *time.Time `json:"seen,omitempty"`
+}
+
+// ---- chats ---------------------------------------------------------------
+
+// ChatAllowed reports whether a chat is one the bot speaks in.
+func (d Document) ChatAllowed(id int64) bool {
+	_, ok := d.ChatByID(id)
+
+	return ok
+}
+
+// ChatByID returns the chat with that id.
+func (d Document) ChatByID(id int64) (Chat, bool) {
+	for _, held := range d.Chats {
+		if held.ID == id {
+			return held, true
+		}
+	}
+
+	return Chat{}, false
+}
+
+// AddChat adds a chat the bot speaks in, refusing one it already holds.
+func (d *Document) AddChat(chat Chat) error {
+	if d.ChatAllowed(chat.ID) {
+		return ErrDuplicateChat
+	}
+
+	d.Chats = append(d.Chats, chat)
+
+	return nil
+}
+
+// RemoveChat removes a chat, and everything that was kept for it: its board,
+// its alert volume and its mutes. A chat added again starts clean rather than
+// editing a message it can no longer see.
+func (d *Document) RemoveChat(id int64) error {
+	kept := d.Chats[:0]
+
+	found := false
+
+	for _, held := range d.Chats {
+		if held.ID == id {
+			found = true
+
+			continue
+		}
+
+		kept = append(kept, held)
+	}
+
+	if !found {
+		return ErrNoSuchChat
+	}
+
+	d.Chats = kept
+	d.dropFor(id)
+
+	return nil
+}
+
+// dropFor forgets one chat's view, alert volume, mutes and confirmations.
+func (d *Document) dropFor(chatID int64) {
+	views := d.Views[:0]
+	for _, held := range d.Views {
+		if held.ChatID != chatID {
+			views = append(views, held)
+		}
+	}
+
+	d.Views = views
+
+	alerts := d.Alerts[:0]
+	for _, held := range d.Alerts {
+		if held.ChatID != chatID {
+			alerts = append(alerts, held)
+		}
+	}
+
+	d.Alerts = alerts
+
+	mutes := d.Mutes[:0]
+	for _, held := range d.Mutes {
+		if held.ChatID != chatID {
+			mutes = append(mutes, held)
+		}
+	}
+
+	d.Mutes = mutes
+
+	confirmed := d.Confirmations[:0]
+	for _, held := range d.Confirmations {
+		if held.ChatID != chatID {
+			confirmed = append(confirmed, held)
+		}
+	}
+
+	d.Confirmations = confirmed
+}
+
+// FarmChats is every chat the bot speaks in.
+func (d Document) FarmChats() []int64 {
+	out := make([]int64, 0, len(d.Chats))
+
+	for _, chat := range d.Chats {
+		out = append(out, chat.ID)
+	}
+
+	return out
+}
+
+// ---- people --------------------------------------------------------------
+
+// PersonByID returns the person with that user id.
+func (d Document) PersonByID(id int64) (Person, bool) {
+	for _, held := range d.People {
+		if held.ID == id {
+			return held, true
+		}
+	}
+
+	return Person{}, false
+}
+
+// Allowed reports whether a user id is on the allowlist.
+func (d Document) Allowed(id int64) bool {
+	_, ok := d.PersonByID(id)
+
+	return ok
+}
+
+// IsAdmin reports whether a user id is an admin, on this document and not on
+// the state that drew a button.
+func (d Document) IsAdmin(id int64) bool {
+	person, ok := d.PersonByID(id)
+
+	return ok && person.IsAdmin()
+}
+
+// Admins is every admin, in the order they were admitted.
+func (d Document) Admins() []Person {
+	out := make([]Person, 0, len(d.People))
+
+	for _, held := range d.People {
+		if held.IsAdmin() {
+			out = append(out, held)
+		}
+	}
+
+	return out
+}
+
+// People is the allowlist in the order people were admitted.
+func (d Document) PeopleList() []Person { return append([]Person(nil), d.People...) }
+
+// AddPerson adds a person, refusing one already held and one with no role.
+func (d *Document) AddPerson(person Person) error {
+	if d.Allowed(person.ID) {
+		return ErrDuplicatePerson
+	}
+
+	if person.Role == "" {
+		person.Role = RoleMember
+	}
+
+	if person.Role != RoleAdmin && person.Role != RoleMember {
+		return fmt.Errorf("store: %q is not a role", person.Role)
+	}
+
+	d.People = append(d.People, person)
+
+	return nil
+}
+
+// RemovePerson removes a person, refusing the last admin, and records who did it
+// and when.
+//
+// The refusal is the point: a farm with no admin is one nobody can ever let anybody
+// into again, through the bot or through a chat, so the last admin stays until
+// somebody else is made one. Removing a member is never blocked by it—that is the
+// case a real farm hits most often.
+func (d *Document) RemovePerson(id, by int64, at time.Time) error {
+	held, ok := d.PersonByID(id)
+	if !ok {
+		return ErrNoSuchPerson
+	}
+
+	if held.IsAdmin() && len(d.Admins()) == 1 {
+		return ErrLastAdmin
+	}
+
+	kept := d.People[:0]
+
+	for _, person := range d.People {
+		if person.ID != id {
+			kept = append(kept, person)
+		}
+	}
+
+	d.People = kept
+
+	// A person who is gone is not waiting at the door either.
+	requests := d.Requests[:0]
+	for _, request := range d.Requests {
+		if request.ID != id {
+			requests = append(requests, request)
+		}
+	}
+
+	d.Requests = requests
+
+	// Who removed whom, and when, is a fact an operator may have to answer for.
+	// It is kept bounded and beside the row rather than in a log line, because the
+	// module's log is rotated by the host and this is the record.
+	d.Removals = append(d.Removals, Removal{PersonID: id, RemovedBy: by, At: at.UTC()})
+
+	if len(d.Removals) > MaxRemovals {
+		d.Removals = d.Removals[len(d.Removals)-MaxRemovals:]
+	}
+
+	return nil
+}
+
+// ---- the door ------------------------------------------------------------
+
+// RequestByID returns the request for one user id.
+func (d Document) RequestByID(id int64) (Request, bool) {
+	for _, held := range d.Requests {
+		if held.ID == id {
+			return held, true
+		}
+	}
+
+	return Request{}, false
+}
+
+// AddRequest records that somebody asked to be let in, and answers whether this
+// is a new request the admins should hear about.
+//
+// A person already on the allowlist asks for nothing. A request already waiting
+// is not a second one. A request that was denied is answered false until the
+// denial is older than the request window, so a stranger tapping /start ten
+// times rings one doorbell once.
+func (d *Document) AddRequest(request Request, at time.Time) (bool, error) {
+	if d.Allowed(request.ID) {
+		return false, nil
+	}
+
+	if held, ok := d.RequestByID(request.ID); ok {
+		if held.Pending() && !held.Expired(at) {
+			return false, nil
+		}
+
+		if held.DeniedAt != nil && at.Sub(*held.DeniedAt) < RequestTTL {
+			return false, nil
+		}
+
+		if err := d.removeRequest(request.ID); err != nil {
+			return false, err
+		}
+	}
+
+	if len(d.PendingRequests(at)) >= MaxRequests {
+		return false, ErrTooManyRequests
+	}
+
+	request.RequestedAt = at
+
+	d.Requests = append(d.Requests, request)
+
+	return true, nil
+}
+
+// removeRequest drops one request.
+func (d *Document) removeRequest(id int64) error {
+	kept := d.Requests[:0]
+
+	found := false
+
+	for _, held := range d.Requests {
+		if held.ID == id {
+			found = true
+
+			continue
+		}
+
+		kept = append(kept, held)
+	}
+
+	if !found {
+		return ErrNoSuchRequest
+	}
+
+	d.Requests = kept
+
+	return nil
+}
+
+// PendingRequests is every request nobody has answered and that has not
+// expired, oldest first.
+func (d Document) PendingRequests(at time.Time) []Request {
+	out := make([]Request, 0, len(d.Requests))
+
+	for _, held := range d.Requests {
+		if held.Pending() && !held.Expired(at) {
+			out = append(out, held)
+		}
+	}
+
+	return out
+}
+
+// ApproveRequest writes one request's person into the allowlist and answers the
+// person it admitted.
+func (d *Document) ApproveRequest(id, by int64, role string, at time.Time) (Person, error) {
+	request, ok := d.RequestByID(id)
+	if !ok || !request.Pending() {
+		return Person{}, ErrNoSuchRequest
+	}
+
+	person := Person{
+		ID:       request.ID,
+		Name:     request.Name,
+		Username: request.Username,
+		Role:     role,
+		AddedBy:  by,
+		AddedAt:  at,
+	}
+
+	if err := d.AddPerson(person); err != nil && !errors.Is(err, ErrDuplicatePerson) {
+		return Person{}, err
+	}
+
+	if err := d.removeRequest(id); err != nil {
+		return Person{}, err
+	}
+
+	return person, nil
+}
+
+// DenyRequest records a refusal, keeping the row so the same person is not
+// announced again for another day.
+func (d *Document) DenyRequest(id, by int64, at time.Time) error {
+	for index, held := range d.Requests {
+		if held.ID != id {
+			continue
+		}
+
+		if held.DeniedAt != nil {
+			return ErrNoSuchRequest
+		}
+
+		moment := at
+		d.Requests[index].DeniedAt = &moment
+		d.Requests[index].DeniedBy = by
+
+		return nil
+	}
+
+	return ErrNoSuchRequest
+}
+
+// ExpireRequests drops requests past their window, and the denials past theirs,
+// and answers how many were dropped.
+func (d *Document) ExpireRequests(at time.Time) int {
+	kept := d.Requests[:0]
+	dropped := 0
+
+	for _, held := range d.Requests {
+		gone := held.Expired(at) && held.Pending()
+		stale := held.DeniedAt != nil && at.Sub(*held.DeniedAt) > RequestTTL
+
+		if gone || stale {
+			dropped++
+
+			continue
+		}
+
+		kept = append(kept, held)
+	}
+
+	d.Requests = kept
+
+	return dropped
+}
+
+// ---- one message per chat ------------------------------------------------
+
+// ViewFor returns the view a chat holds.
+func (d Document) ViewFor(chatID int64) (View, bool) {
+	for _, held := range d.Views {
+		if held.ChatID == chatID {
+			return held, true
+		}
+	}
+
+	return View{}, false
+}
+
+// SetView records the one message a chat's board lives in, replacing what it
+// held.
+func (d *Document) SetView(view View) {
+	for index, held := range d.Views {
+		if held.ChatID == view.ChatID {
+			d.Views[index] = view
+
+			return
+		}
+	}
+
+	d.Views = append(d.Views, view)
+}
+
+// ForgetView drops a chat's message id, which is what a delete of that message
+// costs.
+func (d *Document) ForgetView(chatID int64) {
+	kept := d.Views[:0]
+
+	for _, held := range d.Views {
+		if held.ChatID != chatID {
+			kept = append(kept, held)
+		}
+	}
+
+	d.Views = kept
+}
+
+// ---- confirmations -------------------------------------------------------
+
+// AddConfirmation records one pending destructive action, dropping every
+// confirmation that has expired first, and answering the nonce it stored.
+func (d *Document) AddConfirmation(confirmation Confirmation, at time.Time) (string, error) {
+	d.DropExpiredConfirmations(at)
+
+	if len(d.Confirmations) >= MaxConfirmations {
+		d.Confirmations = d.Confirmations[1:]
+	}
+
+	if confirmation.Nonce == "" {
+		nonce, err := Nonce()
+		if err != nil {
+			return "", err
+		}
+
+		confirmation.Nonce = nonce
+	}
+
+	confirmation.IssuedAt = at
+
+	d.Confirmations = append(d.Confirmations, confirmation)
+
+	return confirmation.Nonce, nil
+}
+
+// ConfirmationByNonce returns the confirmation a button carries.
+func (d Document) ConfirmationByNonce(nonce string) (Confirmation, bool) {
+	for _, held := range d.Confirmations {
+		if held.Nonce == nonce {
+			return held, true
+		}
+	}
+
+	return Confirmation{}, false
+}
+
+// DropConfirmation removes one nonce, whether or not it was used.
+func (d *Document) DropConfirmation(nonce string) {
+	kept := d.Confirmations[:0]
+
+	for _, held := range d.Confirmations {
+		if held.Nonce != nonce {
+			kept = append(kept, held)
+		}
+	}
+
+	d.Confirmations = kept
+}
+
+// DropExpiredConfirmations drops every nonce past its window, and answers how
+// many went.
+func (d *Document) DropExpiredConfirmations(at time.Time) int {
+	kept := d.Confirmations[:0]
+	dropped := 0
+
+	for _, held := range d.Confirmations {
+		if held.Expired(at) {
+			dropped++
+
+			continue
+		}
+
+		kept = append(kept, held)
+	}
+
+	d.Confirmations = kept
+
+	return dropped
+}
+
+// ---- alerts and mutes ----------------------------------------------------
+
+// Volume is one chat's alert volume, and the default when it holds none.
+func (d Document) Volume(chatID int64) string {
+	for _, held := range d.Alerts {
+		if held.ChatID == chatID {
+			if ValidVolume(held.Volume) {
+				return held.Volume
+			}
+
+			return VolumeAll
+		}
+	}
+
+	return VolumeAll
+}
+
+// SetVolume records one chat's alert volume.
+func (d *Document) SetVolume(chatID int64, volume string) error {
+	if !ValidVolume(volume) {
+		return ErrUnknownVolume
+	}
+
+	for index, held := range d.Alerts {
+		if held.ChatID == chatID {
+			d.Alerts[index].Volume = volume
+
+			return nil
+		}
+	}
+
+	d.Alerts = append(d.Alerts, Alert{ChatID: chatID, Volume: volume})
+
+	return nil
+}
+
+// Muted reports whether a chat has muted one printer.
+func (d Document) Muted(chatID int64, deviceID string) bool {
+	for _, held := range d.Mutes {
+		if held.ChatID == chatID && held.DeviceID == deviceID {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Mute adds one printer to a chat's mutes, refusing nothing: muting twice is
+// one mute.
+func (d *Document) Mute(chatID int64, deviceID string, at time.Time) {
+	if d.Muted(chatID, deviceID) {
+		return
+	}
+
+	d.Mutes = append(d.Mutes, Mute{ChatID: chatID, DeviceID: deviceID, At: at})
+}
+
+// Unmute removes one printer from a chat's mutes.
+func (d *Document) Unmute(chatID int64, deviceID string) {
+	kept := d.Mutes[:0]
+
+	for _, held := range d.Mutes {
+		if held.ChatID != chatID || held.DeviceID != deviceID {
+			kept = append(kept, held)
+		}
+	}
+
+	d.Mutes = kept
+}
+
+// ---- what has already been said -----------------------------------------
+
+// WasAnnounced reports whether this module has already told somebody about one
+// print's transition. It is the dedupe a resumed stream needs.
+func (d Document) WasAnnounced(deviceID, jobID, kind string) bool {
+	for _, held := range d.Announced {
+		if held.DeviceID == deviceID && held.JobID == jobID && held.Kind == kind {
+			return true
+		}
+	}
+
+	return false
+}
+
+// MarkAnnounced records one announced transition, keeping the list bounded so a
+// farm that prints for a year does not grow a document without end.
+func (d *Document) MarkAnnounced(entry Announced, at time.Time) {
+	if d.WasAnnounced(entry.DeviceID, entry.JobID, entry.Kind) {
+		return
+	}
+
+	entry.At = at
+
+	d.Announced = append(d.Announced, entry)
+
+	if len(d.Announced) > MaxAnnounced {
+		d.Announced = d.Announced[len(d.Announced)-MaxAnnounced:]
+	}
+}
+
+// ---- the document itself -------------------------------------------------
+
+// clone copies the document deeply enough that a caller cannot change the one
+// this store answers from.
+func (d Document) clone() Document {
+	held := d
+	held.Chats = append([]Chat(nil), d.Chats...)
+	held.People = append([]Person(nil), d.People...)
+	held.Removals = append([]Removal(nil), d.Removals...)
+	held.Views = append([]View(nil), d.Views...)
+	held.Confirmations = append([]Confirmation(nil), d.Confirmations...)
+	held.Alerts = append([]Alert(nil), d.Alerts...)
+	held.Mutes = append([]Mute(nil), d.Mutes...)
+	held.Announced = append([]Announced(nil), d.Announced...)
+
+	held.Requests = make([]Request, len(d.Requests))
+	for index, request := range d.Requests {
+		held.Requests[index] = request
+		held.Requests[index].DeniedAt = copyTime(request.DeniedAt)
+	}
+
+	if d.Seen != nil {
+		seen := *d.Seen
+		held.Seen = &seen
+	}
+
+	return held
+}
+
+// copyTime copies one optional moment.
+func copyTime(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+
+	held := *at
+
+	return &held
+}
+
+// upgrade is one step of the version ladder: a document at version N in, the
+// same document at version N+1 out.
+//
+// Each step writes that version's own shape and not the current struct. A step
+// written against today's struct refuses its own input the moment a field is
+// added, which is a migration that breaks in the release after the one it was
+// written for.
+type upgrade func(raw []byte) ([]byte, error)
+
+// upgrades is the ladder, keyed by the version it steps from. It is applied in
+// order, so a version 0 document reaches Version by stepping through every
+// version rather than jumping.
+//
+//nolint:gochecknoglobals // a closed table read at load, never written.
+var upgrades = map[int]upgrade{
+	// Version 0 is the same document with schema_version absent — what a
+	// document written before the member existed looks like, and what an empty
+	// file is. The step stamps the version and changes nothing else.
+	0: func(raw []byte) ([]byte, error) {
+		held, err := objectOf(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		held["schema_version"] = json.RawMessage("1")
+
+		return json.Marshal(held)
+	},
+	// Version 1 bound chats with a one-time pairing code, and kept each chat's
+	// board under {chat_id, message_id}. The door is now an admin's approval, so
+	// the code is dropped rather than carried — a code nobody can use is a
+	// credential in a file — and the board moved into the view, so its id is
+	// dropped too and repainted on the chat's next screen.
+	//
+	// The chats survive, in version 2's own shape: their label becomes the title,
+	// because it was the operator's word for the chat and nothing else knows it.
+	1: func(raw []byte) ([]byte, error) {
+		var held struct {
+			Chats []struct {
+				ID    int64  `json:"id"`
+				Label string `json:"label"`
+			} `json:"chats"`
+			People  []Person   `json:"people"`
+			Alerts  []Alert    `json:"alerts"`
+			Mutes   []Mute     `json:"mutes"`
+			Updates *Updates   `json:"updates"`
+			Seen    *time.Time `json:"seen"`
+		}
+
+		if err := json.Unmarshal(raw, &held); err != nil {
+			return nil, &CorruptError{Reason: "the version 1 document does not parse", Err: err}
+		}
+
+		next := Document{
+			SchemaVersion: 2,
+			People:        held.People,
+			Alerts:        held.Alerts,
+			Mutes:         held.Mutes,
+			Seen:          held.Seen,
+		}
+
+		if held.Updates != nil {
+			next.Updates = *held.Updates
+		}
+
+		for _, chat := range held.Chats {
+			next.Chats = append(next.Chats, Chat{ID: chat.ID, Title: chat.Label})
+		}
+
+		return json.Marshal(next)
+	},
+}
+
+// objectOf reads a document as its top-level members, for a step that changes
+// one member and leaves the rest as written.
+func objectOf(raw []byte) (map[string]json.RawMessage, error) {
+	var held map[string]json.RawMessage
+
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return nil, &CorruptError{Reason: "it does not parse as a JSON object", Err: err}
+	}
+
+	return held, nil
+}
+
+// Decode reads one document, stepping it to Version and refusing a newer one by
+// name.
+func Decode(raw []byte) (Document, error) {
+	trimmed := bytes.TrimSpace(raw)
+
+	// An empty file is an empty document at the current version, not a version
+	// 0 document: nothing was ever written.
+	if len(trimmed) == 0 {
+		return Document{SchemaVersion: Version}, nil
+	}
+
+	probe, err := objectOf(trimmed)
+	if err != nil {
+		return Document{}, err
+	}
+
+	version := 0
+
+	if held, ok := probe["schema_version"]; ok {
+		if err := json.Unmarshal(held, &version); err != nil {
+			return Document{}, &CorruptError{Reason: "schema_version is not a whole number", Err: err}
+		}
+	}
+
+	if version < 0 {
+		return Document{}, &CorruptError{Reason: fmt.Sprintf("schema_version is %d", version)}
+	}
+
+	if version > Version {
+		return Document{}, &NewerError{Found: version, This: Version}
+	}
+
+	for current := version; current < Version; current++ {
+		step, ok := upgrades[current]
+		if !ok {
+			return Document{}, &CorruptError{
+				Reason: fmt.Sprintf("there is no upgrade from schema version %d", current),
+			}
+		}
+
+		next, err := step(trimmed)
+		if err != nil {
+			return Document{}, err
+		}
+
+		trimmed = next
+	}
+
+	var held Document
+
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&held); err != nil {
+		return Document{}, &CorruptError{Reason: "it carries a key this release does not know", Err: err}
+	}
+
+	held.SchemaVersion = Version
+
+	return held, nil
+}
+
+// Load reads one document from a path. A missing file is an empty document.
+func Load(path string) (Document, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Document{SchemaVersion: Version}, nil
+	}
+
+	if err != nil {
+		return Document{}, fmt.Errorf("store: read %s: %w", path, err)
+	}
+
+	return Decode(raw)
+}
+
+// Store is the document as this process holds it, and the file it is written
+// to. Every method is safe to call from any goroutine.
+type Store struct {
+	mu   sync.Mutex
+	path string
+	doc  Document
+}
+
+// Open reads the store in a granted directory. An empty directory is
+// ErrNoDirectory: a module with no grant is a real deployment, and it runs
+// without a store rather than failing to start.
+func Open(dir string) (*Store, error) {
+	if dir == "" {
+		return nil, ErrNoDirectory
+	}
+
+	path := filepath.Join(dir, FileName)
+
+	doc, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Store{path: path, doc: doc}, nil
+}
+
+// Path is the document's file, for a status answer and a log line.
+func (s *Store) Path() string { return s.path }
+
+// Doc is a copy of the document this process answers from.
+func (s *Store) Doc() Document {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.doc.clone()
+}
+
+// Update applies one change to a copy of the document, writes it, and only then
+// makes it the document this process answers from.
+//
+// A change that returns an error changes nothing. A write that fails leaves
+// both the file and the running document as they were, so a route that reports
+// a failure has failed.
+func (s *Store) Update(change func(*Document) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.doc.clone()
+	if err := change(&next); err != nil {
+		return err
+	}
+
+	next.SchemaVersion = Version
+
+	// Store first.
+	if err := s.write(next); err != nil {
+		return err
+	}
+
+	// Running set second.
+	s.doc = next
+
+	return nil
+}
+
+// write replaces the document with one write and one rename.
+func (s *Store) write(doc Document) error {
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: encode the document: %w", err)
+	}
+
+	raw = append(raw, '\n')
+
+	dir := filepath.Dir(s.path)
+
+	tmp, err := os.CreateTemp(dir, ".document-*.json")
+	if err != nil {
+		return fmt.Errorf("store: write beside %s: %w", s.path, err)
+	}
+
+	name := tmp.Name()
+
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+
+	if err = tmp.Chmod(0o600); err != nil {
+		cleanup()
+
+		return fmt.Errorf("store: set the mode on %s: %w", name, err)
+	}
+
+	if _, err = tmp.Write(raw); err != nil {
+		cleanup()
+
+		return fmt.Errorf("store: write %s: %w", name, err)
+	}
+
+	// The bytes reaching the disk before the rename is what makes the rename
+	// atomic in the sense that matters: a reader either sees the old document
+	// or a complete new one.
+	if err = tmp.Sync(); err != nil {
+		cleanup()
+
+		return fmt.Errorf("store: flush %s: %w", name, err)
+	}
+
+	if err = tmp.Close(); err != nil {
+		_ = os.Remove(name)
+
+		return fmt.Errorf("store: close %s: %w", name, err)
+	}
+
+	if err = os.Rename(name, s.path); err != nil {
+		_ = os.Remove(name)
+
+		return fmt.Errorf("store: replace %s: %w", s.path, err)
+	}
+
+	return nil
+}
+
+// The offsets interface internal/bot reads the long poll's place through, so
+// that a module with no store can still poll and say what it is losing.
+
+// NextOffset is the offset the long poll asks for.
+func (s *Store) NextOffset() int64 { return s.Doc().Updates.Next }
+
+// LastHandled is the highest update id this module finished handling.
+func (s *Store) LastHandled() int64 { return s.Doc().Updates.Last }
+
+// SetOffset records where the long poll has reached.
+func (s *Store) SetOffset(next, handled int64) error {
+	return s.Update(func(doc *Document) error {
+		doc.Updates = Updates{Next: next, Last: handled}
+
+		return nil
+	})
+}
+
+// Cursor is the bus's resume cursor: where the durable event stream has reached.
+func (s *Store) Cursor() string { return s.Doc().Cursor }
+
+// SetCursor records where the durable event stream has reached, so a restart
+// resumes rather than replaying.
+func (s *Store) SetCursor(cursor string) error {
+	return s.Update(func(doc *Document) error {
+		doc.Cursor = cursor
+
+		return nil
+	})
+}
+
+// WasAnnounced reports whether one print's transition has already been told to
+// somebody. It is the dedupe a resumed stream and a doubled window both need.
+func (s *Store) WasAnnounced(deviceID, jobID, kind string) bool {
+	if jobID == "" {
+		return false
+	}
+
+	return s.Doc().WasAnnounced(deviceID, jobID, kind)
+}
+
+// NoteAnnounced records one announced transition.
+func (s *Store) NoteAnnounced(deviceID, jobID, kind string) error {
+	if jobID == "" {
+		return nil
+	}
+
+	at := time.Now().UTC()
+
+	return s.Update(func(doc *Document) error {
+		doc.MarkAnnounced(Announced{DeviceID: deviceID, JobID: jobID, Kind: kind}, at)
+
+		return nil
+	})
+}
+
+// SeenAt is the moment this module last knew the fleet was reconciled. It is the
+// from-bound of the one catch-up read a lost cursor earns.
+func (s *Store) SeenAt() time.Time {
+	doc := s.Doc()
+	if doc.Seen == nil {
+		return time.Time{}
+	}
+
+	return *doc.Seen
+}
+
+// SetSeen records that moment.
+func (s *Store) SetSeen(at time.Time) error {
+	moment := at.UTC()
+
+	return s.Update(func(doc *Document) error {
+		doc.Seen = &moment
+
+		return nil
+	})
+}
+
+// nonceAlphabet is base32 without padding, lower case: eight characters a
+// person never reads and a button carries.
+//
+//nolint:gochecknoglobals // a closed alphabet, read and never written.
+var nonceAlphabet = base32.NewEncoding("abcdefghijkmnpqrstuvwxyz23456789").WithPadding(base32.NoPadding)
+
+// Nonce makes one short random token for a confirmation button.
+func Nonce() (string, error) {
+	raw := make([]byte, 8)
+
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("store: make a nonce: %w", err)
+	}
+
+	return strings.ToLower(nonceAlphabet.EncodeToString(raw)), nil
+}

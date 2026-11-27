@@ -1,0 +1,32 @@
+# What a build writes. It is made again from the files beside it, so it is never
+# committed.
+/dist/
+/release/
+
+# The checkout of Prusa Connect a build takes the unpublished sdk from. The
+# marketplace builder writes it here itself; locally it is a relative symlink to
+# ../prusa-connect. Either way it is someone else's tree, not this one, so it is
+# never committed.
+/.core
+
+# An operator's own settings document staged beside the module for a local install.
+# It holds a bot token, so it is never committed.
+/settings*.json
+*-settings.json
+
+# A core dump is a copy of a process's memory, and this process holds a bot token.
+core
+core.*
+*.core
+vgcore.*
+
+# Editors and their caches.
+.DS_Store
+*.swp
+.vscode/*
+!.vscode/extensions.json
+
+# Test and coverage output.
+*.test
+*.out
+coverage.*

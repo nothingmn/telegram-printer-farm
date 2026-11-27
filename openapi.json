@@ -1,0 +1,219 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "telegram-printer-farm",
+    "version": "0.2.0",
+    "description": "The routes telegram-printer-farm serves. Every path is relative to the mount the host assigns, and the host serves this document rebased under it at <mount>/openapi.json. Reads answer for the person the host authorized: printers that person may not see are absent from GET /status rather than present and empty. The module's real surface is Telegram: these routes are for the operator's own page and for a script that would rather paste a user id than press a button."
+  },
+  "paths": {
+    "/status": {
+      "get": {
+        "operationId": "read-status",
+        "summary": "The farm and the bot, as this module holds them",
+        "description": "Every printer the caller may see, with its state, whether the reading is live, and the progress and time left only when it is; what the long poll is doing; how many transitions the watch has derived and how many durable events it has read; who is allowed and who is waiting; each chat's alert volume; and what the store holds. The printer list is filtered to the caller's own fleet, asked of the server with the caller's principal: a caller who may see nothing gets an empty list, and a server that cannot answer is a refusal.",
+        "responses": {
+          "200": {
+            "description": "The module's answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "module": {"type": "string", "description": "This module's name."},
+                    "version": {"type": "string", "description": "The release this process reports."},
+                    "farm_name": {"type": "string", "description": "What the bot calls this farm."},
+                    "principal": {"type": "string", "description": "Who the host says is calling."},
+                    "started_at": {"type": "string", "format": "date-time", "description": "When this start ran configure."},
+                    "uptime_seconds": {"type": "integer", "description": "How long this start has been running."},
+                    "printer_count": {"type": "integer", "description": "How many printers this answer carries."},
+                    "printers": {
+                      "type": "array",
+                      "description": "One entry per printer the caller may see.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {"type": "string", "description": "The server's id for the printer."},
+                          "name": {"type": "string", "description": "The name the operator gave it."},
+                          "state": {"type": "string", "description": "The state word, or unknown."},
+                          "connected": {"type": "boolean", "description": "The server's own answer about the session."},
+                          "stale": {"type": "boolean", "description": "True when nothing has moved for the staleness horizon."},
+                          "age_seconds": {"type": "integer", "description": "How old the newest reading is."},
+                          "progress": {"type": "number", "description": "Progress in percent, present only when the reading is live."},
+                          "remaining_seconds": {"type": "integer", "description": "Time left in seconds, present only when the reading is live."}
+                        },
+                        "required": ["id", "state", "connected", "stale", "age_seconds"]
+                      }
+                    },
+                    "watch": {"type": "object", "description": "How many comparisons the watch has run, which transitions it derived, and which windows and durable events the event subscription has read."},
+                    "telegram": {"type": "object", "description": "Whether the bot is on, the long poll's health when it is, and the send queue's counts."},
+                    "store": {"type": "object", "description": "Whether this instance has a writable directory, its path, and the schema version of its document."},
+                    "people": {"type": "array", "description": "Everyone allowed to use the bot, with their role.", "items": {"type": "object"}},
+                    "chats": {"type": "array", "description": "The chats the bot speaks in.", "items": {"type": "object"}},
+                    "alerts": {"type": "array", "description": "One entry per chat with its alert volume.", "items": {"type": "object"}},
+                    "notifications": {"type": "object", "description": "How many notifications were sent and how many were skipped because a chat muted that printer."}
+                  },
+                  "required": ["module", "version", "principal", "printers", "telegram", "store", "people", "chats"]
+                }
+              }
+            }
+          },
+          "401": {"description": "The request named no caller."},
+          "503": {"description": "The module is not configured yet, or the caller's printer list could not be read."}
+        }
+      }
+    },
+    "/people": {
+      "get": {
+        "operationId": "read-people",
+        "summary": "Who may use this bot, and who is waiting",
+        "description": "The allowlist the module keeps in its own store, with each person's numeric id and role, and the join requests nobody has answered yet. The host takes view_resource on this module's instance before this is called.",
+        "responses": {
+          "200": {
+            "description": "The allowlist and the door.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "people": {"type": "array", "items": {"type": "object"}},
+                    "pending": {"type": "array", "items": {"type": "object"}},
+                    "stored": {"type": "boolean", "description": "False for a module granted no data directory, which can hold nobody."}
+                  },
+                  "required": ["people", "pending", "stored"]
+                }
+              }
+            }
+          },
+          "401": {"description": "The request named no caller."}
+        }
+      },
+      "post": {
+        "operationId": "add-person",
+        "summary": "Allow one person",
+        "description": "Adds a numeric Telegram user id to the allowlist and writes the module's store. The host is asked whether the caller may configure this module, and a question that cannot be answered is a refusal. Nothing is applied unless the document was written. It is the operator's path beside the door an admin answers in the chat.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "integer", "description": "The numeric Telegram user id, such as 123456789."},
+                  "name": {"type": "string", "description": "A name for a screen. It is never authorisation."},
+                  "role": {"type": "string", "enum": ["admin", "member"], "description": "admin may admit and remove people; member controls every printer. Defaults to member."}
+                },
+                "required": ["id"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "The person is allowed, and the store holds them."},
+          "400": {"description": "The body is not what this route reads, or the role is not one of the two."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."},
+          "409": {"description": "That person is already allowed."},
+          "503": {"description": "This instance has no writable directory."}
+        }
+      }
+    },
+    "/people/{id}": {
+      "delete": {
+        "operationId": "remove-person",
+        "summary": "Stop allowing one person",
+        "description": "Removes a numeric user id from the allowlist and writes the module's store. The last admin cannot be removed: a farm with no admin can never let anybody in again. The host is asked whether the caller may configure this module.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The numeric Telegram user id.",
+            "schema": {"type": "integer"}
+          }
+        ],
+        "responses": {
+          "200": {"description": "The person is no longer allowed."},
+          "400": {"description": "The path carries no user id."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."},
+          "404": {"description": "That person is not on the list."},
+          "409": {"description": "That person is the last admin."},
+          "503": {"description": "This instance has no writable directory."}
+        }
+      }
+    },
+    "/chats": {
+      "get": {
+        "operationId": "read-chats",
+        "summary": "The chats the bot speaks in",
+        "description": "The chats the module keeps in its own store: where the board lives and where notifications are sent. It is normally written by an admin saying /start in the group.",
+        "responses": {
+          "200": {
+            "description": "The chats.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "chats": {"type": "array", "items": {"type": "object"}},
+                    "stored": {"type": "boolean", "description": "False for a module granted no data directory."}
+                  },
+                  "required": ["chats", "stored"]
+                }
+              }
+            }
+          },
+          "401": {"description": "The request named no caller."}
+        }
+      },
+      "post": {
+        "operationId": "add-chat",
+        "summary": "Record one chat the bot speaks in",
+        "description": "Adds a chat id and writes the module's store. The host is asked whether the caller may configure this module, and nothing is applied unless the document was written.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "integer", "description": "The Telegram chat id. A group's id is negative."},
+                  "title": {"type": "string", "description": "The operator's own name for the chat."}
+                },
+                "required": ["id"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "The chat is recorded, and the store holds it."},
+          "400": {"description": "The body is not what this route reads."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."},
+          "409": {"description": "That chat is already one the bot speaks in."},
+          "503": {"description": "This instance has no writable directory."}
+        }
+      }
+    },
+    "/chats/{id}": {
+      "delete": {
+        "operationId": "remove-chat",
+        "summary": "Stop the bot speaking in one chat",
+        "description": "Removes a chat id and everything kept for it — its board message, its alert volume and its mutes — and writes the module's store. A chat recorded again starts clean. The host is asked whether the caller may configure this module.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The Telegram chat id.",
+            "schema": {"type": "integer"}
+          }
+        ],
+        "responses": {
+          "200": {"description": "The chat is no longer one the bot speaks in."},
+          "400": {"description": "The path carries no chat id."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."},
+          "404": {"description": "That chat is not one the bot speaks in."},
+          "503": {"description": "This instance has no writable directory."}
+        }
+      }
+    }
+  }
+}
