@@ -84,10 +84,11 @@ type Notifier struct {
 	options Options
 	poster  Poster
 
-	mu        sync.Mutex
-	attention map[string]time.Time
-	sent      int
-	skipped   int
+	mu           sync.Mutex
+	attention    map[string]time.Time
+	sent         int
+	skipped      int
+	warnedNoChat bool
 }
 
 // New builds a notifier over a poster.
@@ -166,6 +167,12 @@ func (n *Notifier) CatchUp(from, to time.Time, jobs []deviceapi.Job) {
 // each sends one message to every chat whose volume admits it and which has not
 // muted this printer.
 func (n *Notifier) each(held events.Event, least string, text string) {
+	if len(n.options.Chats()) == 0 {
+		n.warnNoChat()
+
+		return
+	}
+
 	for _, chat := range n.options.Chats() {
 		if !admits(n.options.Volume(chat), least) {
 			continue
@@ -181,6 +188,25 @@ func (n *Notifier) each(held events.Event, least string, text string) {
 
 		n.post(chat, text, buttons(n.options.Code(held.DeviceID)))
 	}
+}
+
+// warnNoChat says once that an announcement had nobody to go to.
+//
+// It is a log line and not a message because there is nowhere to send it. The
+// state it describes is an install the bot has never been spoken to in, or one
+// that reached a farmer before a private chat could be bound; saying it once per
+// event would be noise on top of silence.
+func (n *Notifier) warnNoChat() {
+	n.mu.Lock()
+	warned := n.warnedNoChat
+	n.warnedNoChat = true
+	n.mu.Unlock()
+
+	if warned {
+		return
+	}
+
+	n.options.Logf("nothing could be announced: no chat is registered as a place this bot speaks. Send /start in the chat that should be told")
 }
 
 // post queues one message.

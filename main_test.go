@@ -15,6 +15,7 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/routesapi"
 	"github.com/prusa3d/prusa-connect/sdk/wirerpc"
 
+	"github.com/nothingmn/telegram-printer-farm/internal/bot"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 )
 
@@ -91,6 +92,36 @@ func TestTheStatusAnswerSurvivesAHalfBuiltModule(t *testing.T) {
 
 	if skipped, _ := counts["skipped"].(int); skipped != 0 {
 		t.Fatalf("skipped reads %v with no notifier", counts["skipped"])
+	}
+}
+
+// TestASavedScreenIsMadeAnAudienceAtStart is the repair: an install that reached a
+// farmer before a private chat could be bound holds a screen and no audience, so
+// nothing is announced. The next start fixes it without anybody typing.
+func TestASavedScreenIsMadeAnAudienceAtStart(t *testing.T) {
+	st, _ := withStore(t)
+
+	if err := st.Update(func(doc *store.Document) error {
+		doc.SetView(store.View{ChatID: 105, MessageID: 11, Screen: store.ScreenFleet})
+
+		return nil
+	}); err != nil {
+		t.Fatalf("save a view: %v", err)
+	}
+
+	held := &app{store: st, auth: bot.NewAuthorizer(st, t.Logf)}
+	held.bindSavedChats()
+
+	found := false
+
+	for _, id := range st.Doc().FarmChats() {
+		if id == 105 {
+			found = true
+		}
+	}
+
+	if !found {
+		t.Fatalf("the saved screen's chat was not made an audience: %v", st.Doc().FarmChats())
 	}
 }
 

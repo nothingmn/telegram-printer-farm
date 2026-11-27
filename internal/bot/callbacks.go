@@ -99,6 +99,11 @@ func (r *Runner) pressed(ctx context.Context, press *telegram.CallbackQuery) {
 		return
 	}
 
+	// A press is a chat talking to the bot as surely as a message is, so it binds
+	// the chat too: a farmer who only ever taps buttons has still told the bot where
+	// to reach him.
+	r.bindChat(press.Message.Chat)
+
 	verb, argument := splitCallback(press.Data)
 
 	// Every admin action re-checks the store as it stands now, never the state

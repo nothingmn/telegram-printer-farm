@@ -323,9 +323,10 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 	chat := r.chatOf(message.Chat.ID, message.MessageID, user, args)
 	chat.Person = person
 
-	if name == "start" {
-		r.bindChatIfGroup(message.Chat)
-	}
+	// Any chat the bot is addressed in becomes a chat it speaks in, so that a
+	// notification has somewhere to go. Binding is idempotent: a chat that is
+	// already recorded is one write the store declines.
+	r.bindChat(message.Chat)
 
 	command, known := r.registry.Lookup(name)
 	if !known {
@@ -367,15 +368,19 @@ func (r *Runner) askToJoin(message *telegram.Message, user telegram.User) {
 	}
 }
 
-// bindChatIfGroup records the group the bot was added to as a chat it speaks in.
+// bindChat records a chat the bot was spoken to in as one it speaks in.
 //
-// It happens on an allowed person's /start, once, and only in a group: the
-// operator's instructions are to add the bot to the staff's group and say /start
-// there, and a chat the bot speaks in is where notifications and the board live.
-// A private chat is never bound this way — a member's DM is a screen, not the
-// farm's noticeboard.
-func (r *Runner) bindChatIfGroup(chat telegram.Chat) {
-	if chat.Type != "group" && chat.Type != "supergroup" {
+// It runs for any allowed person who addresses the bot — a command or a button
+// press — and for any kind of chat: private, group or supergroup. A chat is an
+// audience, not a permission; who may command the bot is the allowlist of people,
+// and nothing here touches it.
+//
+// This used to run only on /start and only in a group, and a live install showed
+// what that cost: a farmer who only ever talked to the bot privately registered no
+// chat at all, so every notification had nobody to go to and the events were
+// marked done anyway. A noticeboard nobody was ever subscribed to.
+func (r *Runner) bindChat(chat telegram.Chat) {
+	if chat.ID == 0 {
 		return
 	}
 

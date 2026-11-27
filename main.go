@@ -501,6 +501,13 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		}()
 	}
 
+	// An install that talked to this bot before a private chat could be bound holds
+	// screens and no audience. Repair it once here rather than waiting for somebody
+	// to type a command again.
+	if next.auth != nil && next.store != nil {
+		next.bindSavedChats()
+	}
+
 	if next.profiles != nil && next.auth != nil {
 		next.wg.Add(1)
 
@@ -611,6 +618,27 @@ const profileFillTimeout = 30 * time.Second
 // poll: a bot may only ask about somebody who has talked to it, so a refusal is an
 // expected answer. internal/bot/profile.go logs one line per person and retries
 // nothing, and a screen shows the numeric id until somebody learns better.
+// bindSavedChats registers every chat that already holds a screen but was never
+// recorded as a place this bot speaks.
+//
+// It is the repair for an install that reached a farmer before binding covered a
+// private chat: those chats have a board message and no audience, so nothing is
+// ever announced. One line per chat, best effort, and no message is sent.
+func (a *app) bindSavedChats() {
+	for _, view := range a.store.Doc().Views {
+		added, err := a.auth.BindChat(view.ChatID, "", "")
+		if err != nil {
+			logf("chat %d could not be recorded as a chat this bot speaks in: %v", view.ChatID, err)
+
+			continue
+		}
+
+		if added {
+			logf("chat %d already held a screen, so it is now a chat this bot speaks in; notifications will reach it", view.ChatID)
+		}
+	}
+}
+
 func (a *app) fillProfiles(ctx context.Context) {
 	held, cancel := context.WithTimeout(ctx, profileFillTimeout)
 	defer cancel()

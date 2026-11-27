@@ -166,6 +166,108 @@ func commandUpdate(id, userID int64, chatType, text string) telegram.Update {
 	}
 }
 
+// allow makes one person a member or an admin, which is what a fixture needs
+// before it answers them at all.
+func allow(t *testing.T, f *fixture, id int64, role string) {
+	t.Helper()
+
+	if err := f.store.Update(func(doc *store.Document) error {
+		return doc.AddPerson(store.Person{ID: id, Name: "Dana", Role: role})
+	}); err != nil {
+		t.Fatalf("allow %d: %v", id, err)
+	}
+}
+
+// isAudience reports whether a chat is one this bot speaks in.
+func isAudience(f *fixture, chatID int64) bool {
+	for _, id := range f.store.Doc().FarmChats() {
+		if id == chatID {
+			return true
+		}
+	}
+
+	return false
+}
+
+// TestAPrivateChatBecomesAnAudience is the defect a live install found. Binding a
+// chat refused anything that was not a group and only ran on /start, so a farmer
+// who talked to the bot privately registered no chat — and every notification was
+// addressed to nobody while the event was still marked announced.
+func TestAPrivateChatBecomesAnAudience(t *testing.T) {
+	f := newFixture(t, []telegram.Update{commandUpdate(1, 5, "private", "/fleet")})
+	allow(t, f, 5, store.RoleAdmin)
+
+	stop := f.run(t)
+	defer stop()
+
+	waitFor(t, "the private chat to become an audience", 3*time.Second, func() bool {
+		return isAudience(f, 105)
+	})
+}
+
+// TestAPressBindsTheChat: a farmer who only ever taps buttons has still told the
+// bot where to reach him, so a press binds its chat too.
+func TestAPressBindsTheChat(t *testing.T) {
+	f := newFixture(t)
+	allow(t, f, 5, store.RoleAdmin)
+
+	press := telegram.Update{
+		UpdateID: 1,
+		CallbackQuery: &telegram.CallbackQuery{
+			ID:   "cb-1",
+			From: telegram.User{ID: 5, FirstName: "Dana"},
+			Message: &telegram.Message{
+				MessageID: 11,
+				Chat:      telegram.Chat{ID: 105, Type: "private"},
+			},
+			Data: "fl",
+		},
+	}
+
+	f.poller.batches = [][]telegram.Update{{press}}
+
+	stop := f.run(t)
+	defer stop()
+
+	waitFor(t, "the pressed chat to become an audience", 3*time.Second, func() bool {
+		return isAudience(f, 105)
+	})
+}
+
+// TestAGroupIsStillAnAudience holds the behaviour that already worked.
+func TestAGroupIsStillAnAudience(t *testing.T) {
+	f := newFixture(t, []telegram.Update{startUpdate(1, 5, "group")})
+	allow(t, f, 5, store.RoleAdmin)
+
+	stop := f.run(t)
+	defer stop()
+
+	waitFor(t, "the group to become an audience", 3*time.Second, func() bool {
+		return isAudience(f, -105)
+	})
+}
+
+// TestAStrangerBindsNoChat is the other half of the rule: a chat is an audience,
+// not an admission. A stranger's command reaches the door and registers nothing.
+func TestAStrangerBindsNoChat(t *testing.T) {
+	f := newFixture(t, []telegram.Update{commandUpdate(1, 9, "private", "/fleet")})
+
+	stop := f.run(t)
+	defer stop()
+
+	waitFor(t, "the stranger to be recorded as waiting", 3*time.Second, func() bool {
+		return len(f.store.Doc().PendingRequests(time.Now().UTC())) == 1
+	})
+
+	if isAudience(f, 109) {
+		t.Fatalf("a stranger's chat was registered as one this bot speaks in")
+	}
+
+	if f.store.Doc().Allowed(9) {
+		t.Fatalf("a stranger was admitted by binding a chat")
+	}
+}
+
 // TestTheOffsetIsPersistedAcrossARestart is the long poll's place: the update is
 // handled and only then confirmed, and the next process asks for the next one rather
 // than replaying the batch.
