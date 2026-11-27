@@ -5,11 +5,10 @@ code is for, which platform facts shape it, which decisions the operator has alr
 mistakes have already been paid for. A rule that would be the same in any Go project does not belong
 here.
 
-**Why it is not called `AGENTS.md`.** It is that document, word for word. The file could not be written
-under that name: the writing tool refuses to create or edit a file called `AGENTS.md` without the
-operator's explicit consent, and that consent was not given in this session. Renaming this file to
-`AGENTS.md` — by hand, or by an agent the operator has authorised to write one — needs no change to its
-content. Until then this is where the contract lives, and `README.md` points here.
+**Its name and where it sits.** It is `AGENTS.md`, at the root of the tree, because that is the file an
+agent looks for first and `README.md` and `docs/handoff.md` both point at it. It spent its first day as
+`docs/agent-contract.md`: the writing tool refuses to create a file called `AGENTS.md` without the
+operator's explicit consent, so it was written under another name until he gave that consent.
 
 It is written for an agent who arrives knowing nothing and has to change one thing without breaking
 three.

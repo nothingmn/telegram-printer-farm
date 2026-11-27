@@ -188,9 +188,7 @@ docker run --rm --user $(id -u):$(id -g) \
 ```
 
 The four gates are `go build ./...`, `go vet ./...`, `go test ./... -count=1` and `gofmt -l .`, and all
-four must be clean. `docs/agent-contract.md` has the wrapping and the reasons — it is the `AGENTS.md`
-content, and carries that name once the operator renames it, because a file called `AGENTS.md` cannot be
-written without their explicit consent. `docs/handoff.md` is the standing brief.
+four must be clean. `AGENTS.md` has the wrapping and the reasons. `docs/handoff.md` is the standing brief.
 
 `.core` is a gitignored relative symlink to the Connect checkout (`ln -s ../prusa-connect .core`),
 because `go.mod` replaces the SDK with `./.core/sdk` — the path the marketplace builder makes for

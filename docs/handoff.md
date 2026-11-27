@@ -151,8 +151,8 @@ Measured on the reference instance on 2026-11-27 (read-only):
 ## 9. Where to read more
 
 - `README.md` — the operator's side: what it does, how to install it, what it deliberately does not do.
-- `docs/agent-contract.md` — the contract for an agent working here (the `AGENTS.md` content; the file
-  cannot be written under that name without the operator's consent).
+- `AGENTS.md` — the contract for an agent working here: what the code is for, the platform facts that
+  shape it, the decisions already taken, and the mistakes already paid for.
 - `internal/bot/guard.go` — why the state table is data and where it came from.
 - `internal/events/events.go` — why print transitions are not derived from polling.
 - `internal/store/store.go` — the document, its schema version and its upgrade ladder.
