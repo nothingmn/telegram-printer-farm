@@ -139,8 +139,6 @@ func statusRoute(w http.ResponseWriter, r *http.Request) {
 		shown = append(shown, describePrinter(snapshot))
 	}
 
-	sent, skipped := current.notifier.Counts()
-
 	answer(w, http.StatusOK, map[string]any{
 		"module":         name,
 		"version":        string(release),
@@ -155,15 +153,12 @@ func statusRoute(w http.ResponseWriter, r *http.Request) {
 			"transitions": current.watch.Counts(),
 			"events":      current.events.Counts(),
 		},
-		"telegram": current.telegramStatus(),
-		"store":    current.storeStatus(),
-		"people":   current.peopleList(),
-		"chats":    current.chatList(),
-		"alerts":   current.alerts(),
-		"notifications": map[string]any{
-			"sent":    sent,
-			"skipped": skipped,
-		},
+		"telegram":      current.telegramStatus(),
+		"store":         current.storeStatus(),
+		"people":        current.peopleList(),
+		"chats":         current.chatList(),
+		"alerts":        current.alerts(),
+		"notifications": current.notificationCounts(),
 	})
 }
 
@@ -577,6 +572,21 @@ func (a *app) storeStatus() map[string]any {
 		"path":           a.store.Path(),
 		"schema_version": a.store.Doc().SchemaVersion,
 	}
+}
+
+// notificationCounts is what the module has announced, and what it decided not to.
+//
+// It answers zeros when there is no notifier, which is the configuration every fresh
+// install has: a module with no bot_token runs without the Telegram half, and a status
+// request has to be answered rather than crash on the component that is not there.
+func (a *app) notificationCounts() map[string]any {
+	if a.notifier == nil {
+		return map[string]any{"sent": 0, "skipped": 0}
+	}
+
+	sent, skipped := a.notifier.Counts()
+
+	return map[string]any{"sent": sent, "skipped": skipped}
 }
 
 // telegramStatus is what the status answer says about the conversation.

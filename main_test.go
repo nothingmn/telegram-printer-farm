@@ -77,6 +77,23 @@ func withStore(t *testing.T) (*store.Store, string) {
 	return st, st.Path()
 }
 
+// TestTheStatusAnswerSurvivesAHalfBuiltModule is the defect a live install found: with
+// no bot_token set, a module has no notifier, and the status route dereferenced it and
+// panicked. A status request must be answered in every configuration the module can run
+// in, so this holds the one that every fresh install starts in.
+func TestTheStatusAnswerSurvivesAHalfBuiltModule(t *testing.T) {
+	held := &app{}
+	counts := held.notificationCounts()
+
+	if sent, _ := counts["sent"].(int); sent != 0 {
+		t.Fatalf("sent reads %v with no notifier", counts["sent"])
+	}
+
+	if skipped, _ := counts["skipped"].(int); skipped != 0 {
+		t.Fatalf("skipped reads %v with no notifier", counts["skipped"])
+	}
+}
+
 // TestEveryRouteIsDeclaredInOpenAPI holds the table to the fragment the host serves.
 // A path the code answers and the document does not is a route nobody can call.
 func TestEveryRouteIsDeclaredInOpenAPI(t *testing.T) {
