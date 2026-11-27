@@ -156,7 +156,15 @@ func (b *Board) Paint(chatID int64, build Builder) error {
 				return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
 			}
 
-			b.logf("the board in chat %d could not be edited, so a new one is posted: %v", chatID, err)
+			if !telegram.IsEditImpossible(err) {
+				// A timeout, a 429, a server error: the message is still there and the
+				// next repaint will try again. Posting a new one here is what turned a
+				// two-minute network blip into three stray messages in a farmer's chat,
+				// each a stale copy of a card he was already reading.
+				return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, err
+			}
+
+			b.logf("the board in chat %d can no longer be edited, so a new one is posted: %v", chatID, err)
 		}
 
 		sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{

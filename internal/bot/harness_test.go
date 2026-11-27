@@ -51,6 +51,8 @@ type sender struct {
 	posted  []int64
 	next    int64
 	fail    error
+	// editFail is what EditMessageText answers when a test needs an edit to fail.
+	editFail error
 }
 
 func (s *sender) SendMessage(_ context.Context, params telegram.SendMessageParams) (telegram.Message, error) {
@@ -73,6 +75,10 @@ func (s *sender) EditMessageText(_ context.Context, params telegram.EditMessageT
 	defer s.mu.Unlock()
 
 	s.edits = append(s.edits, params)
+
+	if s.editFail != nil {
+		return telegram.Message{}, s.editFail
+	}
 
 	return telegram.Message{MessageID: params.MessageID, Chat: telegram.Chat{ID: params.ChatID}}, nil
 }

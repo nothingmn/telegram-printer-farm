@@ -111,6 +111,30 @@ func IsNotModified(err error) bool {
 	return api.Code == http.StatusBadRequest && strings.Contains(api.Description, "message is not modified")
 }
 
+// IsEditImpossible reports whether an edit can never succeed for that message.
+//
+// Telegram answers 400 "message to edit not found" for one that was deleted, and
+// 400 "message can't be edited" for one it will not let a bot rewrite. Those are
+// the only answers that justify posting a fresh message in its place.
+//
+// Everything else — a timeout, a 429, a 500 — is a failure to try again later, and
+// it is deliberately NOT in this list. A live install showed what treating it as
+// terminal costs: two minutes of Telegram timing out became three duplicated board
+// messages in the operator's chat, each one a full copy of a card he was reading.
+func IsEditImpossible(err error) bool {
+	var api *APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+
+	if api.Code != http.StatusBadRequest {
+		return false
+	}
+
+	return strings.Contains(api.Description, "message to edit not found") ||
+		strings.Contains(api.Description, "message can't be edited")
+}
+
 // callError is one failure of one call, with the token scrubbed out of the text
 // and the cause kept for errors.As. Without it a caller could not tell a 429 from
 // a 400, and the token could reach a log line through a description.
