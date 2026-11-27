@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -38,6 +39,12 @@ type Page struct {
 // goroutine would hold up the next update, and the host's own deadline on a call
 // into this module is ten seconds.
 type Builder func(ctx context.Context) (Page, error)
+
+// ErrNoPaint reports a build with nothing to draw: the chat is on a screen a
+// repaint does not redraw — a confirmation somebody is reading, a list somebody
+// asked for — and the message is left exactly as it is. The board answers it with
+// silence rather than an edit, and logs nothing.
+var ErrNoPaint = errors.New("bot: this screen is not one to repaint")
 
 // Static is a builder for a screen that needs no read.
 func Static(page Page) Builder {
@@ -214,7 +221,15 @@ func fleetKeys(snapshots []printer.Snapshot) *telegram.InlineKeyboardMarkup {
 // capabilities, never a hardcoded list: a printer that does not accept
 // pause_print in the state it is in does not get a Pause button, and one that
 // accepts neither pause nor resume gets neither.
-func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard) Page {
+//
+// They are a function of one more thing, and it is the platform's answer rather
+// than the printer's: whether this module holds the operate class on this
+// machine. Installing a module grants reading, and control is written per printer
+// by an administrator, so until that grant exists the card offers no verb at all
+// and says what to do about it. The printer is still drawn — it exists, it is
+// printing, its numbers are here — because withholding the fact would be a worse
+// lie than withholding the buttons.
+func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, controls Controls) Page {
 	name := nameOf(snapshot)
 	state := strings.ToLower(strings.TrimSpace(stateOf(device)))
 
@@ -234,7 +249,15 @@ func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard) 
 		lines = append(lines, "last heard "+age(snapshot.Age))
 	}
 
-	rows := [][]telegram.InlineKeyboardButton{cardActions(snapshot, device, guard)}
+	if !controls.Offers() {
+		lines = append(lines, "", controls.refusal(), "", controls.request(snapshot.ID))
+	}
+
+	rows := make([][]telegram.InlineKeyboardButton, 0, 3)
+
+	if controls.Offers() {
+		rows = append(rows, cardActions(snapshot, device, guard))
+	}
 
 	rows = append(rows, []telegram.InlineKeyboardButton{
 		btn("⟳ Refresh", "rf"),
@@ -697,7 +720,12 @@ func personName(person store.Person) string {
 // HelpPage says what this bot is, who may press what, and why a button is
 // missing — which is the question a screen that changes with printer state
 // creates.
-func HelpPage(farmName string, guard *Guard, stored bool) Page {
+//
+// It carries the control grant once, in the help and not on every card: a printer
+// whose card shows no verbs says so there, and the reader who wants the whole
+// story reads it here. subject is this module's own principal, the one an
+// administrator writes the grant for.
+func HelpPage(farmName string, guard *Guard, stored bool, subject string) Page {
 	lines := []string{
 		farmName + " — a Telegram front for the printers this Connect instance shows this module.",
 		"",
@@ -714,6 +742,13 @@ func HelpPage(farmName string, guard *Guard, stored bool) Page {
 		"Pause, Resume and Stop appear only when the printer declares the verb and the state " +
 			"it is in accepts it — the printer's own table decides, so a button that is not " +
 			"there is one the printer would refuse.",
+		"",
+		"Control is a second grant, written per printer. Installing this module gave it reading " +
+			"only: the platform will not hand a module the operator role on the organization, so " +
+			"an administrator grants control to " + principalOf(subject) + " on each printer whose " +
+			"buttons they want, and until then that printer's card shows the printer and no verbs. " +
+			"A card that cannot be controlled prints the exact request, with that printer's own id " +
+			"already in it, so it can be copied straight out of the chat.",
 	}
 
 	if drivers := guard.Drivers(); len(drivers) > 0 {
@@ -739,6 +774,17 @@ func HelpPage(farmName string, guard *Guard, stored bool) Page {
 		Text:   trim(strings.Join(lines, "\n")),
 		Keys:   keyboard([]telegram.InlineKeyboardButton{back("fl", "‹ Farm")}),
 	}
+}
+
+// principalOf names this module's own principal in a sentence, and says what it is
+// when the caller did not hand one over: a reader who is told to grant access to
+// nothing has been told nothing.
+func principalOf(subject string) string {
+	if held := strings.TrimSpace(subject); held != "" {
+		return held
+	}
+
+	return "this module's own principal"
 }
 
 // ---- words ---------------------------------------------------------------

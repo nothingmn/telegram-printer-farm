@@ -18,7 +18,7 @@ kind: sink
 version: 0.2.0
 license: MIT
 title: Telegram printer farm
-summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, pause and resume, and stop behind a confirmation.
+summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, and a print starting and ending — and pauses, resumes or stops a print once an administrator grants this module control of that printer.
 codeowner: nothingmn
 # The module wire major the process half speaks.
 contract_major: 1

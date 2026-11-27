@@ -3,6 +3,7 @@ package bot
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 )
@@ -20,6 +21,10 @@ var (
 func TestPauseIsSentOnlyWhenThePrinterAcceptsIt(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	// The printer takes the pause and says so on its next read, which is what
+	// makes the sentence the chat reads a confirmed one.
+	h.acknowledges("abc", 1, "PAUSED", resumeCaps...)
 
 	if err := h.chat.Pause(Code("abc")); err != nil {
 		t.Fatalf("pause: %v", err)
@@ -307,5 +312,114 @@ func TestAStopIsRecheckedAgainstLiveState(t *testing.T) {
 
 	if texts := h.sender.texts(); len(texts) == 0 || !strings.Contains(texts[0], "Nothing was sent") {
 		t.Fatalf("the chat reads %v", texts)
+	}
+}
+
+// TestTheCardFlipsAsSoonAsThePrinterAcknowledges is the second defect: the host
+// accepted the pause, and the card was drawn from a read taken before the printer
+// had caught up — so it still said PRINTING with [Pause], and the operator had to
+// press the stale button before [Resume] appeared.
+func TestTheCardFlipsAsSoonAsThePrinterAcknowledges(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	// The printer catches up one read after the verb: the first read is the one
+	// the verb is judged against, the second still says PRINTING, and the third
+	// says PAUSED.
+	h.acknowledges("abc", 2, "PAUSED", resumeCaps...)
+
+	if err := h.chat.Pause(Code("abc")); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 1 {
+		t.Fatalf("the printer was sent %v, want one pause", sent)
+	}
+
+	text, keys := h.shownIn(t, h.chat.ChatID)
+
+	if !strings.Contains(text, "paused") {
+		t.Fatalf("the card was not drawn from the state the printer reached:\n%s", text)
+	}
+
+	if !contains(labels(keys), "Resume") {
+		t.Fatalf("a paused printer offers %v, not Resume", labels(keys))
+	}
+
+	if contains(labels(keys), "Pause") {
+		t.Fatalf("the card still offers the verb it just sent: %v", labels(keys))
+	}
+
+	if !strings.Contains(text, "Pause sent.") {
+		t.Fatalf("the card does not say what was sent:\n%s", text)
+	}
+}
+
+// TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone is the other half: the host
+// accepted it and the printer is still reporting the state it was in, so the card
+// says that rather than claiming a pause that nothing has confirmed.
+func TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	started := time.Now()
+
+	if err := h.chat.Pause(Code("abc")); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+
+	// The wait is bounded and short: four reads a third of a second apart, well
+	// inside the ten seconds the host gives a call into this module.
+	if waited := time.Since(started); waited > 3*time.Second {
+		t.Fatalf("the card waited %s for a printer that never answered", waited)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 1 {
+		t.Fatalf("the printer was sent %v, want one pause", sent)
+	}
+
+	text, keys := h.shownIn(t, h.chat.ChatID)
+
+	if !strings.Contains(text, "Pause was sent, but the printer has not confirmed it yet.") {
+		t.Fatalf("the card claims more than the printer said:\n%s", text)
+	}
+
+	if strings.Contains(text, "Pause sent.") && !strings.Contains(text, "not confirmed") {
+		t.Fatalf("the card says the pause happened:\n%s", text)
+	}
+
+	if !strings.Contains(text, "printing") || !contains(labels(keys), "Pause") {
+		t.Fatalf("the card was not drawn from the state the printer is still in:\n%s\n%v", text, labels(keys))
+	}
+}
+
+// TestAStopThatIsNotAcknowledgedSaysSoToo is the same rule on the destructive
+// verb, where claiming an outcome nobody confirmed is worst.
+func TestAStopThatIsNotAcknowledgedSaysSoToo(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+	h.farm.jobs["abc"] = jobsWith("job-1")
+
+	nonce := h.confirm(store.Confirmation{
+		ChatID:   h.chat.ChatID,
+		UserID:   h.chat.User.ID,
+		DeviceID: "abc",
+		JobID:    "job-1",
+		Verb:     VerbStop,
+		IssuedAt: h.now,
+	})
+
+	if err := h.chat.ConfirmStop(nonce); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 1 {
+		t.Fatalf("the printer was sent %v, want one stop", sent)
+	}
+
+	text, _ := h.shownIn(t, h.chat.ChatID)
+
+	if !strings.Contains(text, "Stop was sent, but the printer has not confirmed it yet") {
+		t.Fatalf("the card claims the print is stopped when nothing said so:\n%s", text)
 	}
 }

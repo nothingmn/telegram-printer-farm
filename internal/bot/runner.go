@@ -80,6 +80,7 @@ type Wire struct {
 	Farm       Printers
 	Guard      *Guard
 	Door       *Door
+	Control    *Control
 	FarmName   string
 	Offsets    Offsets
 }
@@ -126,6 +127,7 @@ type Runner struct {
 	farm     Printers
 	guard    *Guard
 	door     *Door
+	control  *Control
 	farmName string
 	offsets  Offsets
 	now      func() time.Time
@@ -173,6 +175,7 @@ func NewRunner(options RunnerOptions, wire Wire) *Runner {
 		farm:        wire.Farm,
 		guard:       wire.Guard,
 		door:        wire.Door,
+		control:     wire.Control,
 		farmName:    wire.FarmName,
 		offsets:     wire.Offsets,
 		now:         options.Now,
@@ -395,6 +398,7 @@ func (r *Runner) chatOf(chatID, messageID int64, user telegram.User, args []stri
 		Guard:     r.guard,
 		Board:     r.board,
 		Door:      r.door,
+		Control:   r.control,
 		Store:     r.store(),
 		Now:       r.now().UTC(),
 		Logf:      r.logf,

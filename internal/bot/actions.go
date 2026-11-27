@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 
@@ -20,6 +22,24 @@ func (c *Chat) Pause(code string) error { return c.act(code, VerbPause) }
 // Resume is the other half of Pause.
 func (c *Chat) Resume(code string) error { return c.act(code, VerbResume) }
 
+// The bounded wait after a verb the host accepted.
+//
+// A printer does not acknowledge a pause in the same breath as it receives one:
+// it finishes what it is doing, writes the state and publishes it, and a module
+// that read the record once and drew it would show PRINTING and [Pause] for a
+// pause that had already been accepted — the operator's own defect, measured on
+// the live bot. So the record is read again a few times, a third of a second
+// apart, until the state word actually differs, and the card is drawn from that
+// read. The whole wait is under a second: the host gives a call into this module
+// ten, and a queue that slept longer would hold every other chat's message.
+const (
+	// verbConfirmAttempts is how many times the record is read after the verb.
+	verbConfirmAttempts = 4
+
+	// verbConfirmGap is the wait between two of those reads.
+	verbConfirmGap = 300 * time.Millisecond
+)
+
 // act sends one reversible verb and repaints the card with what happened.
 //
 // The read, the command and the repaint all run on the send queue's goroutine:
@@ -34,8 +54,19 @@ func (c *Chat) act(code, verb string) error {
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"The printer's record could not be read, so nothing was sent: "+err.Error()), nil
+		}
+
+		// A button from a message drawn while the module held the grant is still
+		// pressable after an administrator took it back, so the grant is asked
+		// again rather than assumed from the keyboard.
+		if controls := c.permission(ctx, snapshot.ID); !controls.Offers() {
+			c.Logf("a %s for printer %s was not sent: this module may not operate it",
+				shortVerb(verb), snapshot.ID)
+
+			return cardWithNote(snapshot, device, c.Guard, controls,
+				"Nothing was sent: this bot may read this printer and not control it."), nil
 		}
 
 		state := stateOf(device)
@@ -44,7 +75,8 @@ func (c *Chat) act(code, verb string) error {
 			reason := c.Guard.Why(device.Driver, state, device.Capabilities, verb)
 			c.Logf("a %s was not offered: printer %s: %s", shortVerb(verb), snapshot.ID, reason)
 
-			return cardWithNote(snapshot, device, c.Guard, "Nothing was sent: "+reason), nil
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+				"Nothing was sent: "+reason), nil
 		}
 
 		result, err := c.Farm.Command(ctx, snapshot.ID, verb)
@@ -52,7 +84,11 @@ func (c *Chat) act(code, verb string) error {
 		case err != nil:
 			c.Logf("the %s for printer %s did not reach it: %v", shortVerb(verb), snapshot.ID, err)
 
-			return cardWithNote(snapshot, device, c.Guard,
+			if isDenied(err) {
+				return c.denied(ctx, snapshot, device, verb)
+			}
+
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"That did not reach the printer: "+err.Error()), nil
 		case !result.OK:
 			reason := result.MachineReason
@@ -60,20 +96,85 @@ func (c *Chat) act(code, verb string) error {
 				reason = "the printer gave no reason"
 			}
 
-			return cardWithNote(snapshot, device, c.Guard, "The printer refused it: "+reason), nil
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+				"The printer refused it: "+reason), nil
 		}
 
 		c.Logf("%s was sent to printer %s", shortVerb(verb), snapshot.ID)
 
-		// The state the card is drawn against moves because of this, so it is
-		// read again rather than assumed.
-		after, err := c.Farm.Record(ctx, snapshot.ID)
-		if err != nil {
-			after = device
+		// The state the card is drawn against moves because of this, and it moves
+		// a moment later — so it is read again until it has, rather than once and
+		// assumed.
+		after, confirmed := c.awaitState(ctx, snapshot.ID, state)
+
+		note := verbWord(verb) + " sent."
+		if !confirmed {
+			c.Logf("the %s for printer %s was accepted and printer %s still reports %q",
+				shortVerb(verb), snapshot.ID, snapshot.ID, state)
+
+			note = verbWord(verb) + " was sent, but the printer has not confirmed it yet."
 		}
 
-		return cardWithNote(snapshot, after, c.Guard, verbWord(verb)+" sent."), nil
+		return cardWithNote(snapshot, after, c.Guard, c.permission(ctx, snapshot.ID), note), nil
 	})
+}
+
+// awaitState re-reads a printer's record until its state word differs from the one
+// a verb was sent in, and answers the freshest record it read and whether it saw
+// the change.
+//
+// The wait is bounded: at most verbConfirmAttempts reads, verbConfirmGap apart. A
+// printer that never moves on is painted as it was, with a sentence that says so —
+// the verb was accepted by the host and that is not the same thing as a state that
+// changed, and a card that claimed otherwise would be inventing a fact.
+func (c *Chat) awaitState(ctx context.Context, deviceID, from string) (deviceapi.Device, bool) {
+	held, err := c.Farm.Record(ctx, deviceID)
+	if err != nil {
+		return held, false
+	}
+
+	for attempt := 1; attempt < verbConfirmAttempts; attempt++ {
+		if !sleep(ctx, verbConfirmGap) {
+			return held, false
+		}
+
+		after, err := c.Farm.Record(ctx, deviceID)
+		if err != nil {
+			continue
+		}
+
+		held = after
+
+		if stateOf(after) != from {
+			return after, true
+		}
+	}
+
+	return held, false
+}
+
+// denied is the answer to a verb the host refused for want of the operate class:
+// the remembered answer was wrong, so it is dropped and the card is drawn from a
+// fresh one — which now says what an administrator has to do about it.
+func (c *Chat) denied(ctx context.Context, snapshot printer.Snapshot, device deviceapi.Device, verb string) (Page, error) {
+	if c.Control != nil {
+		c.Control.Denied(snapshot.ID)
+	}
+
+	c.Logf("a %s for printer %s was refused for want of the operate class; the permission is "+
+		"asked about again", shortVerb(verb), snapshot.ID)
+
+	return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+		"The server refused it: this bot may read this printer and not control it."), nil
+}
+
+// isDenied reports the host's refusal of a call for want of a class on a device.
+//
+// It is a match on the fault code in the message because that is what the wire
+// carries: the session answers a coded fault, and `core.auth/ACCESS_DENIED` is the
+// only thing about it this bot acts on.
+func isDenied(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "ACCESS_DENIED")
 }
 
 // AskStop draws the confirmation, and sends nothing.
@@ -92,8 +193,15 @@ func (c *Chat) AskStop(code string) error {
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"The printer's record could not be read, so nothing can be confirmed: "+err.Error()), nil
+		}
+
+		if controls := c.permission(ctx, snapshot.ID); !controls.Offers() {
+			c.Logf("a stop for printer %s was not offered: this module may not operate it", snapshot.ID)
+
+			return cardWithNote(snapshot, device, c.Guard, controls,
+				"There is nothing to confirm: this bot may read this printer and not control it."), nil
 		}
 
 		state := stateOf(device)
@@ -102,12 +210,13 @@ func (c *Chat) AskStop(code string) error {
 			reason := c.Guard.Why(device.Driver, state, device.Capabilities, VerbStop)
 			c.Logf("a stop was not offered: printer %s: %s", snapshot.ID, reason)
 
-			return cardWithNote(snapshot, device, c.Guard, "There is nothing to stop: "+reason), nil
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+				"There is nothing to stop: "+reason), nil
 		}
 
 		jobs, err := c.Farm.Jobs(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"The print on the printer could not be read, so a stop cannot be confirmed: "+err.Error()), nil
 		}
 
@@ -129,7 +238,7 @@ func (c *Chat) AskStop(code string) error {
 			return inner
 		})
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"A confirmation could not be prepared, so nothing can be stopped: "+err.Error()), nil
 		}
 
@@ -187,8 +296,16 @@ func (c *Chat) ConfirmStop(nonce string) error {
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"The printer's record could not be read, so nothing was sent: "+err.Error()), nil
+		}
+
+		if controls := c.permission(ctx, snapshot.ID); !controls.Offers() {
+			c.Logf("a confirmed stop for printer %s was refused: this module may not operate it", snapshot.ID)
+			c.ForgetNonce(nonce)
+
+			return cardWithNote(snapshot, device, c.Guard, controls,
+				"Nothing was sent: this bot may read this printer and not control it."), nil
 		}
 
 		state := stateOf(device)
@@ -198,12 +315,13 @@ func (c *Chat) ConfirmStop(nonce string) error {
 			c.Logf("a confirmed stop was refused: printer %s: %s", snapshot.ID, reason)
 			c.ForgetNonce(nonce)
 
-			return cardWithNote(snapshot, device, c.Guard, "Nothing was sent: "+reason), nil
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+				"Nothing was sent: "+reason), nil
 		}
 
 		jobs, err := c.Farm.Jobs(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"The print on the printer could not be read, so nothing was sent: "+err.Error()), nil
 		}
 
@@ -212,7 +330,7 @@ func (c *Chat) ConfirmStop(nonce string) error {
 				confirmation.JobID, now)
 			c.ForgetNonce(nonce)
 
-			return cardWithNote(snapshot, device, c.Guard,
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"The printer is not running the print that confirmation was for. Nothing was sent."), nil
 		}
 
@@ -223,7 +341,11 @@ func (c *Chat) ConfirmStop(nonce string) error {
 		case err != nil:
 			c.Logf("the stop for printer %s did not reach it: %v", snapshot.ID, err)
 
-			return cardWithNote(snapshot, device, c.Guard,
+			if isDenied(err) {
+				return c.denied(ctx, snapshot, device, VerbStop)
+			}
+
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
 				"That did not reach the printer: "+err.Error()), nil
 		case !result.OK:
 			reason := result.MachineReason
@@ -231,17 +353,26 @@ func (c *Chat) ConfirmStop(nonce string) error {
 				reason = "the printer gave no reason"
 			}
 
-			return cardWithNote(snapshot, device, c.Guard, "The printer refused it: "+reason), nil
+			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+				"The printer refused it: "+reason), nil
 		}
 
 		c.Logf("a print on printer %s was stopped from chat %d by user %d", snapshot.ID, c.ChatID, c.User.ID)
 
-		after, err := c.Farm.Record(ctx, snapshot.ID)
-		if err != nil {
-			after = device
+		// The print is stopped the moment the host takes the verb; what moves a
+		// moment later is the state word, and the card is drawn from the state it
+		// has reached rather than the one it was stopped from.
+		after, confirmed := c.awaitState(ctx, snapshot.ID, state)
+
+		note := "Stop sent: the print on the bed is lost."
+		if !confirmed {
+			c.Logf("the stop for printer %s was accepted and printer %s still reports %q",
+				snapshot.ID, snapshot.ID, state)
+
+			note = "Stop was sent, but the printer has not confirmed it yet: the print on the bed is lost."
 		}
 
-		return cardWithNote(snapshot, after, c.Guard, "Stop sent: the print on the bed is lost."), nil
+		return cardWithNote(snapshot, after, c.Guard, c.permission(ctx, snapshot.ID), note), nil
 	})
 }
 
@@ -267,7 +398,7 @@ func (c *Chat) staleStop(ctx context.Context, note string) (Page, error) {
 		return Page{Screen: store.ScreenFleet, Text: note, Keys: keyboard([]telegram.InlineKeyboardButton{back("fl", "")})}, nil
 	}
 
-	return cardWithNote(snapshot, device, c.Guard, note), nil
+	return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID), note), nil
 }
 
 // ForgetNonce drops one confirmation, used or refused.
@@ -285,8 +416,8 @@ func (c *Chat) ForgetNonce(nonce string) {
 // cardWithNote is the card with one sentence above it: what was sent, or why
 // nothing was. It is the answer to a press, and it is an edit of the message the
 // press was on.
-func cardWithNote(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, note string) Page {
-	page := CardPage(snapshot, device, guard)
+func cardWithNote(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, controls Controls, note string) Page {
+	page := CardPage(snapshot, device, guard, controls)
 
 	if note != "" {
 		page.Text = note + "\n\n" + page.Text

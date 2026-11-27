@@ -2,6 +2,9 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"sync"
 	"time"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
@@ -24,6 +27,21 @@ type Board struct {
 	client Sender
 	now    func() time.Time
 	logf   func(format string, args ...any)
+
+	// shown is the fingerprint of the bytes each chat's one message last drew.
+	//
+	// It is what makes a repaint free when nothing changed: the board is repainted
+	// from a reading that moves every couple of seconds, and an edit that would
+	// draw the same text and the same keys is skipped before any call is made
+	// rather than sent and refused as "message is not modified". Telegram's limit
+	// is about one edit a second per chat, and a board that spent it on identical
+	// pictures would have none left for the ones that matter.
+	//
+	// It is memory, not the store: after a restart the first paint of an open
+	// screen is one edit, which either lands or answers "not modified", and both
+	// are a success.
+	mu    sync.Mutex
+	shown map[int64]string
 }
 
 // NewBoard builds a board over a store which may be nil.
@@ -32,7 +50,14 @@ func NewBoard(st *store.Store, queue Queue, client Sender, logf func(format stri
 		logf = func(string, ...any) {}
 	}
 
-	return &Board{store: st, queue: queue, client: client, now: time.Now, logf: logf}
+	return &Board{
+		store:  st,
+		queue:  queue,
+		client: client,
+		now:    time.Now,
+		logf:   logf,
+		shown:  map[int64]string{},
+	}
 }
 
 // View answers the message id and screen a chat holds.
@@ -42,6 +67,42 @@ func (b *Board) View(chatID int64) (store.View, bool) {
 	}
 
 	return b.store.Doc().ViewFor(chatID)
+}
+
+// Views is every chat's one message, as the store holds them. It is how a
+// repaint finds the chats whose screen draws a printer that has just changed.
+func (b *Board) Views() []store.View {
+	if b.store == nil {
+		return nil
+	}
+
+	return b.store.Doc().Views
+}
+
+// same reports whether a chat's message already draws this page, byte for byte.
+func (b *Board) same(chatID int64, page Page) bool {
+	held := fingerprint(page)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	shown, known := b.shown[chatID]
+
+	return known && shown == held
+}
+
+// fingerprint is what a page would put on the screen: the text and the keys,
+// serialised, so a repaint of the same picture compares equal.
+func fingerprint(page Page) string {
+	keys := ""
+
+	if page.Keys != nil {
+		if raw, err := json.Marshal(page.Keys); err == nil {
+			keys = string(raw)
+		}
+	}
+
+	return page.Text + "\x00" + keys
 }
 
 // Paint redraws a chat's one message, in place.
@@ -56,12 +117,25 @@ func (b *Board) Paint(chatID int64, build Builder) error {
 	return b.queue.Enqueue(chatID, func(ctx context.Context) (telegram.Message, error) {
 		page, err := build(ctx)
 		if err != nil {
+			if errors.Is(err, ErrNoPaint) {
+				// A repaint with nothing to draw: the screen is not one this
+				// board redraws from a reading, so it is left exactly as it is.
+				return telegram.Message{}, nil
+			}
+
 			b.logf("the screen for chat %d could not be built: %v", chatID, err)
 
 			return telegram.Message{}, err
 		}
 
 		held, known := b.View(chatID)
+
+		if known && held.MessageID != 0 && b.same(chatID, page) {
+			// The message already shows these exact bytes. Nothing is sent: an
+			// edit here would be refused as "not modified" at best, and would
+			// spend this chat's one edit a second at worst.
+			return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
+		}
 
 		if known && held.MessageID != 0 {
 			edited, err := b.client.EditMessageText(ctx, telegram.EditMessageTextParams{
@@ -108,7 +182,15 @@ func (b *Board) Paint(chatID int64, build Builder) error {
 // screen, and the cost of a lost id is one stale board above the next one, not a
 // person seeing nothing.
 func (b *Board) remember(chatID, messageID int64, page Page) {
-	if b.store == nil || messageID == 0 {
+	if messageID == 0 {
+		return
+	}
+
+	b.mu.Lock()
+	b.shown[chatID] = fingerprint(page)
+	b.mu.Unlock()
+
+	if b.store == nil {
 		return
 	}
 

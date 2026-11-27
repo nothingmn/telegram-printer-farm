@@ -30,6 +30,46 @@ Two roles and no more. An **admin** may admit and remove people. A **member** co
 There is no per-printer and no per-action permission. Identity is the numeric Telegram user id and
 nothing else, because a username changes and is not unique over time.
 
+## Installing gives reading. Control is a second grant, on each printer.
+
+Read this before the install steps, because it is the part the install command cannot do for you.
+
+Installing the module gives it **read access**: it sees the printers, their readings and the prints that
+ended, and it draws every screen. It does **not** give it control. Connect deliberately refuses to hand a
+module the operator role on the organization — a module holds the viewer role there and no role above it —
+so pause, resume and stop are a separate grant, written by a signed-in administrator, on each printer that
+person chooses to make controllable. The install output says so in a line that is easy to skim past:
+
+```
+not granted operate. It needs the operator role on the organization, and a module holds the viewer
+role there and no role above it. It may still ask whether a person may operate
+```
+
+That line is not an error and nothing failed: it is the platform saying the control grant was recorded and
+withheld, on purpose, so that a module cannot arrive already able to stop a print. Until somebody writes
+the grant for a printer, that printer's card shows the printer — its state, progress and temperatures —
+with no buttons on it, and one sentence saying who can fix it. So nobody presses a button that cannot work.
+
+Write it one printer at a time, signed in to Connect as an administrator, with `<printer id>` replaced by
+the id the card itself names:
+
+```bash
+curl -s -X POST "$CONNECT/api/v1/grants/device/<printer id>" \
+  -H 'content-type: application/json' \
+  -d '{"relation":"operator","subject":"sink:telegram-printer-farm"}'
+
+# read it back — the only proof short of pressing a button
+curl -s "$CONNECT/api/v1/grants/subject/sink:telegram-printer-farm/direct"
+```
+
+`$CONNECT` is the instance's own address — `http://127.0.0.1:8080` on the machine that holds it.
+`sink:telegram-printer-farm` is this module's principal: `sink:` and the module's name, which is what a
+module's own calls run as. The grant is picked up within a minute and nothing has to be restarted; a
+`DELETE` on the same path takes it back, and removing the module takes every grant with it.
+
+Nobody has to look a printer's id up: the card of a printer this bot may not control prints this same
+request with that printer's own id already in it, ready to copy out of the chat.
+
 ## Installing it
 
 Nothing is published yet, so this is the local path: build a release directory, install it into the
@@ -96,9 +136,9 @@ docker restart prusa_connect
 rm /tmp/farm-settings.json
 ```
 
-`-approve` is what writes the module's `observe` and `operate` grants. `operate` is a permission no role
-reaches on its own: an administrator writes it on each printer they choose to give the module, so a
-module installed without it lists the printers and cannot pause one.
+`-approve` writes the module's `observe` grant — the reading — and records `operate` without granting it.
+The line about `operate` in the output is the one above, and the grant that makes the buttons work is
+written per printer by an administrator, as the section before this one says.
 
 ### 5. Bind the group
 

@@ -275,6 +275,8 @@ type app struct {
 	guard     *bot.Guard
 	board     *bot.Board
 	door      *bot.Door
+	control   *bot.Control
+	repaint   *bot.Repainter
 	notifier  *notify.Notifier
 	registry  *bot.Registry
 	startedAt time.Time
@@ -356,6 +358,24 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		next.queue = telegram.NewQueue(next.client, telegram.QueueOptions{Logf: logf})
 		next.board = bot.NewBoard(next.store, next.queue, next.client, logf)
 
+		// The question this module asks about itself, per printer: installing
+		// grants reading, and control is written on each machine by an
+		// administrator. The principal is `sink:` and the instance's name, which
+		// is this module's own name in the manifest.
+		next.control = bot.NewControl(accessClient, "sink:"+name, logf)
+
+		// The board repaints itself from here: a screen somebody is looking at
+		// follows the printer it shows, one edit a second at most and no call at
+		// all when the picture has not moved.
+		next.repaint = bot.NewRepainter(bot.RepaintOptions{
+			Board:    next.board,
+			Farm:     next.hands,
+			Guard:    next.guard,
+			Control:  next.control,
+			FarmName: sent.FarmName,
+			Logf:     logf,
+		})
+
 		next.registry = &bot.Registry{}
 		if err = bot.Register(next.registry); err != nil {
 			cancel()
@@ -376,6 +396,7 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Farm:       next.hands,
 			Guard:      next.guard,
 			Door:       next.door,
+			Control:    next.control,
 			FarmName:   sent.FarmName,
 			Offsets:    next.store,
 		})
@@ -398,6 +419,8 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 	if next.notifier != nil {
 		sink = next.notifier.Announce
 	}
+
+	sink = next.markChanged(sink)
 
 	next.events = events.NewWatcher(session, cursorOf(next.store), sink, next.catchUp, events.Options{
 		Logf: logf,
@@ -470,6 +493,27 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		}()
 	}
 
+	if next.repaint != nil {
+		// Two goroutines, one job: the scan is what notices a reading moving, and
+		// the painter is what puts it on a message somebody is looking at. Neither
+		// one is the poll and neither one is the event stream.
+		next.wg.Add(1)
+
+		go func() {
+			defer next.wg.Done()
+
+			next.repaint.Follow(ctx)
+		}()
+
+		next.wg.Add(1)
+
+		go func() {
+			defer next.wg.Done()
+
+			next.repaint.Run(ctx)
+		}()
+	}
+
 	return next, nil
 }
 
@@ -516,6 +560,26 @@ func (a *app) problems(ctx context.Context) {
 
 			logf("%v", err)
 		}
+	}
+}
+
+// markChanged is the durable event lane reaching the board: every frame about a
+// printer marks that printer's screens dirty, after the frame has been announced.
+//
+// It is a wrapper rather than a second sink because internal/events has exactly
+// one, and because marking is free — a lock, a counter and a wake — so it happens
+// on the event stream's goroutine without stalling it.
+func (a *app) markChanged(inner events.Sink) events.Sink {
+	if a.repaint == nil {
+		return inner
+	}
+
+	return func(event events.Event) {
+		if inner != nil {
+			inner(event)
+		}
+
+		a.repaint.Mark(event.DeviceID)
 	}
 }
 

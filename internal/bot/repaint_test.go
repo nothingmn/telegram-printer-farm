@@ -1,0 +1,271 @@
+package bot
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nothingmn/telegram-printer-farm/internal/printer"
+	"github.com/nothingmn/telegram-printer-farm/internal/store"
+)
+
+// TestAPrintersChangeRepaintsTheMessageThatShowsIt is the defect the operator
+// measured: a card was only ever painted from a handler, so a print that moved
+// under it left the numbers frozen, and the message had to be asked again by
+// pressing something on it.
+func TestAPrintersChangeRepaintsTheMessageThatShowsIt(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	if len(h.sender.posted) != 1 {
+		t.Fatalf("opening the card posted %d messages, want 1", len(h.sender.posted))
+	}
+
+	repainter := h.repainter()
+
+	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 62, Known: true}
+
+	reads, edits := h.farm.readCount(), len(h.sender.edits)
+
+	repainter.Mark("abc")
+
+	if h.farm.readCount() != reads {
+		t.Fatal("marking a printer read it: a mark is not a paint, and it runs on the callback that made it")
+	}
+
+	if len(h.sender.edits) != edits {
+		t.Fatal("marking a printer edited a message: a mark must only mark")
+	}
+
+	h.clock.advance(time.Second)
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
+		t.Fatalf("one changed printer painted %d chats, want 1", painted)
+	}
+
+	text, _ := h.shownIn(t, h.chat.ChatID)
+
+	if !strings.Contains(text, "62%") {
+		t.Fatalf("the repainted card reads %q, want the progress it has now", text)
+	}
+
+	if len(h.sender.posted) != 1 {
+		t.Fatalf("the repaint posted a second message: %d messages in this chat", len(h.sender.posted))
+	}
+
+	if len(h.sender.edits) != 1 || h.sender.edits[0].MessageID != 1 {
+		t.Fatalf("the repaint edited %+v, want the message the card was posted as", h.sender.edits)
+	}
+}
+
+// TestARepaintIsRateLimitedToOneASecondInAChat is the ceiling: a print reporting
+// every two seconds, or a burst of events, is still at most one edit a second per
+// chat, so the board is never the reason Telegram refuses an edit.
+func TestARepaintIsRateLimitedToOneASecondInAChat(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	repainter := h.repainter()
+	h.clock.advance(time.Second)
+
+	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 51, Known: true}
+	repainter.Mark("abc")
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
+		t.Fatalf("the first change painted %d chats, want 1", painted)
+	}
+
+	// A burst inside the same second is coalesced into nothing: the next paint is
+	// not due yet.
+	for progress := 52; progress < 60; progress++ {
+		h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: float64(progress), Known: true}
+		repainter.Mark("abc")
+	}
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 0 {
+		t.Fatalf("%d chats were painted inside the same second", painted)
+	}
+
+	h.clock.advance(time.Second)
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
+		t.Fatalf("eight changes a second apart painted %d chats, want 1", painted)
+	}
+
+	if edits := h.editsIn(h.chat.ChatID); edits != 2 {
+		t.Fatalf("%d edits reached the chat, want 2: one per second at most", edits)
+	}
+}
+
+// TestARepaintThatWouldDrawTheSameBytesIsNotSent is the other half of the storm
+// rule: when the picture has not moved, nothing is sent — no edit that Telegram
+// would refuse as "not modified", and no second message. The printer is still
+// read, because that is how a screen knows its picture has not moved.
+func TestARepaintThatWouldDrawTheSameBytesIsNotSent(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	repainter := h.repainter()
+	edits, posted := len(h.sender.edits), len(h.sender.posted)
+
+	repainter.Mark("abc")
+	h.clock.advance(time.Second)
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
+		t.Fatalf("the repaint took %d chats, want 1", painted)
+	}
+
+	if len(h.sender.edits) != edits {
+		t.Fatalf("an unchanged card was edited %d times", len(h.sender.edits)-edits)
+	}
+
+	if len(h.sender.posted) != posted {
+		t.Fatal("an unchanged card was posted as a new message")
+	}
+}
+
+// TestOnlyTheChatsThatShowThePrinterRepaint is the fan-out rule: a card of that
+// printer and the fleet board that carries its line are repainted, and a card of
+// another printer is left alone.
+func TestOnlyTheChatsThatShowThePrinterRepaint(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+	h.withPrinter("def", "IDLE", pauseCaps...)
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	const (
+		fleetChat = -200
+		otherChat = -201
+	)
+
+	err := h.store.Update(func(doc *store.Document) error {
+		doc.SetView(store.View{ChatID: fleetChat, MessageID: 9, Screen: store.ScreenFleet})
+		doc.SetView(store.View{ChatID: otherChat, MessageID: 10, Screen: store.ScreenCard, Device: "def"})
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("write the other views: %v", err)
+	}
+
+	repainter := h.repainter()
+	h.clock.advance(time.Second)
+
+	h.farm.snapshots[0].Name = "Hermes MK4 renamed"
+	repainter.Mark("abc")
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 2 {
+		t.Fatalf("a change reached %d chats, want the card and the fleet board", painted)
+	}
+
+	if edits := h.editsIn(h.chat.ChatID); edits != 1 {
+		t.Fatalf("the card of the printer that changed had %d edits, want 1", edits)
+	}
+
+	if edits := h.editsIn(fleetChat); edits != 1 {
+		t.Fatalf("the fleet board had %d edits, want 1", edits)
+	}
+
+	if edits := h.editsIn(otherChat); edits != 0 {
+		t.Fatalf("a card of another printer was repainted %d times", edits)
+	}
+}
+
+// TestACardWhosePrinterHasLeftTheFarmPaintsTheGonePage is the screen for a machine
+// that is no longer there: the card does not stay frozen on a printer that has
+// been deleted from the farm, it says so and offers the fleet.
+func TestACardWhosePrinterHasLeftTheFarmPaintsTheGonePage(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+	h.withPrinter("def", "IDLE", pauseCaps...)
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	repainter := h.repainter()
+
+	// The printer is deleted from the farm, and the fleet is not empty: an empty
+	// fleet is a start that has not read yet, which is a different thing.
+	h.farm.snapshots = h.farm.snapshots[1:]
+	h.clock.advance(time.Second)
+	repainter.Mark("abc")
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
+		t.Fatalf("a deleted printer painted %d chats, want 1", painted)
+	}
+
+	text, _ := h.shownIn(t, h.chat.ChatID)
+
+	if !strings.Contains(text, "not one I can see any more") {
+		t.Fatalf("the card of a deleted printer reads %q", text)
+	}
+}
+
+// TestTheTelemetryScanFindsTheReadingsThatMoved is the lane the board is most
+// often repainted from: every printer's reading is compared with the one the
+// screens last drew, and only the ones that moved are marked.
+func TestTheTelemetryScanFindsTheReadingsThatMoved(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	repainter := h.repainter()
+
+	// The first comparison is a baseline: a board that was open when the process
+	// restarted is showing what it showed before, so every printer is marked once.
+	if moved := repainter.scanOnce(); len(moved) != 1 || moved[0] != "abc" {
+		t.Fatalf("the first comparison marked %v, want the whole fleet once", moved)
+	}
+
+	if moved := repainter.scanOnce(); len(moved) != 0 {
+		t.Fatalf("a reading that did not move marked %v", moved)
+	}
+
+	// A tenth of a percent is a change no screen shows, so it is not a change.
+	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 47.1, Known: true}
+
+	if moved := repainter.scanOnce(); len(moved) != 0 {
+		t.Fatalf("a progress no screen rounds differently marked %v", moved)
+	}
+
+	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 52, Known: true}
+
+	if moved := repainter.scanOnce(); len(moved) != 1 || moved[0] != "abc" {
+		t.Fatalf("a progress that moved marked %v, want the printer", moved)
+	}
+
+	// The printer has left the farm: its card is of something that is gone.
+	h.farm.snapshots = nil
+
+	if moved := repainter.scanOnce(); len(moved) != 1 || moved[0] != "abc" {
+		t.Fatalf("a printer that left the farm marked %v, want its id", moved)
+	}
+}
+
+// TestAStartThatHasNotReadAnythingMarksNothing is the rule that keeps a restart
+// from painting every card with "that printer is not one I can see any more": an
+// empty fleet is not a fleet whose printers have gone.
+func TestAStartThatHasNotReadAnythingMarksNothing(t *testing.T) {
+	h := newHarness(t)
+
+	repainter := h.repainter()
+
+	if moved := repainter.scanOnce(); len(moved) != 0 {
+		t.Fatalf("a fleet nobody has read marked %v", moved)
+	}
+}

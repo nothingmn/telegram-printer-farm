@@ -143,7 +143,7 @@ func peoplePageOf(doc store.Document, at time.Time) Page {
 
 // help says what this bot is, who may press what, and why a button is missing.
 func help(_ context.Context, chat *Chat) error {
-	return chat.Paint(Static(HelpPage(chat.FarmName, chat.Guard, chat.Store != nil)))
+	return chat.Paint(Static(HelpPage(chat.FarmName, chat.Guard, chat.Store != nil, chat.subject())))
 }
 
 // card paints one printer's card, and is what a name button and a notification's
@@ -170,7 +170,7 @@ func card(chat *Chat, code string) error {
 			}, nil
 		}
 
-		return CardPage(snapshot, device, chat.Guard), nil
+		return CardPage(snapshot, device, chat.Guard, chat.permission(ctx, snapshot.ID)), nil
 	})
 }
 

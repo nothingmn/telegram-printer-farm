@@ -39,7 +39,7 @@ func TestTheCardOffersOnlyWhatTheStateAccepts(t *testing.T) {
 
 	for _, held := range cases {
 		t.Run(held.state+"/"+strings.Join(held.caps, ","), func(t *testing.T) {
-			page := CardPage(snapshotOf("abc", held.state, true), deviceRecord("abc", held.state, held.caps...), guard)
+			page := CardPage(snapshotOf("abc", held.state, true), deviceRecord("abc", held.state, held.caps...), guard, Controls{})
 
 			got := labels(page.Keys)
 
@@ -126,13 +126,13 @@ func TestEveryButtonCarriesAShortIDAndNeverAName(t *testing.T) {
 	pages := []Page{
 		MenuPage("Garage farm"),
 		FleetPage("Garage farm", []printer.Snapshot{long}, time.Now()),
-		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard),
+		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}),
 		StopPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), "abcdefgh"),
 		JobsPage(nil, time.Now()),
 		AlertsPage(store.VolumeAll),
 		PeoplePage(doc.PendingRequests(time.Now()), doc.PeopleList()),
 		PersonPage(doc.People[0], false),
-		HelpPage("Garage farm", guard, true),
+		HelpPage("Garage farm", guard, true, "sink:telegram-printer-farm"),
 	}
 
 	for _, page := range pages {
@@ -221,7 +221,7 @@ func TestTheHelpPageSaysWhyAButtonIsMissing(t *testing.T) {
 		t.Fatalf("load the guard: %v", err)
 	}
 
-	page := HelpPage("Garage farm", guard, true)
+	page := HelpPage("Garage farm", guard, true, "sink:telegram-printer-farm")
 
 	for _, want := range []string{"Pause, Resume and Stop appear only when", "xbuddy", "no snapshot button"} {
 		if !strings.Contains(page.Text, want) {

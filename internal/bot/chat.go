@@ -123,6 +123,12 @@ type Chat struct {
 	Board  *Board
 	Door   *Door
 
+	// Control answers whether this module may operate a printer, and may be nil:
+	// a handler then offers what the guard accepts, which is what this build did
+	// before the question existed. When it is here, a card whose printer this
+	// module may not operate shows no verbs at all.
+	Control *Control
+
 	// Store is the module's own document, and may be nil on an instance the
 	// operator granted no writable directory.
 	Store *store.Store
@@ -154,6 +160,22 @@ func (c *Chat) Paint(build Builder) error {
 
 	return c.Board.Paint(c.ChatID, build)
 }
+
+// permission is whether this module may operate one printer, as a screen needs
+// it. It is asked on the send queue's goroutine, inside a builder, because it is
+// one host call the first time and a kept answer for the next minute.
+func (c *Chat) permission(ctx context.Context, deviceID string) Controls {
+	if c.Control == nil {
+		return Controls{}
+	}
+
+	return c.Control.Of(ctx, deviceID)
+}
+
+// subject is this module's own principal, and empty on a handler built with no
+// control: a screen then says `sink:<this module's instance name>` rather than
+// naming somebody else's.
+func (c *Chat) subject() string { return c.Control.Subject() }
 
 // Doc is the document as this process holds it, or an empty one on an instance
 // with no store. A handler that writes goes through Update instead.
