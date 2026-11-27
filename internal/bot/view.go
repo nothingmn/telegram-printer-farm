@@ -10,6 +10,7 @@ import (
 
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 
+	"github.com/nothingmn/telegram-printer-farm/internal/events"
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
@@ -517,17 +518,65 @@ func clampPercent(value float64) float64 {
 
 // ---- alerts --------------------------------------------------------------
 
-// AlertsPage is how loud one chat is.
-func AlertsPage(volume string) Page {
-	line := "Alerts in this chat: " + volumeWord(volume) + "."
+// The two issue reasons the alerts screen reads by name. They are the platform's own
+// closed vocabulary rather than this bot's words: `awaiting_operator` means a dialog
+// is up and nothing happens until somebody answers it, and `departed` means the
+// session ended — which a printer switched off overnight reports, and which is
+// nobody's problem.
+const (
+	reasonAwaitingOperator = events.ReasonAwaitingOperator
+	reasonDeparted         = events.ReasonDeparted
+)
 
-	switch volume {
-	case store.VolumeErrors:
-		line += "\n\nA print that failed, one nobody can say the end of, and a printer that needs you."
-	case store.VolumeOff:
-		line += "\n\nNothing is sent here. The board still answers when somebody asks."
-	default:
-		line += "\n\nA print starting, one ending, and a printer that needs you."
+// AlertsPage is what wants a person right now, across the whole farm, and how loud
+// this chat is.
+//
+// The two halves are deliberately not merged. A dialog up on a machine is somebody
+// being asked to walk over and press something. A printer nothing can be heard from
+// is a question about the power, the network or the machine being off — and
+// `departed` is the ordinary reading for a printer switched off overnight, so it is
+// never an alert. A farmer reads the two apart because they call for different
+// things.
+//
+// Every printer under "Needs you" carries the mute this chat already holds for it,
+// and a muted one says so and offers the way back. The mute is the store's own: the
+// board still draws the printer, and only the notifications stop.
+func AlertsPage(farmName string, snapshots []printer.Snapshot, volume string, muted func(deviceID string) bool) Page {
+	needs, quiet := alertGroups(snapshots)
+
+	lines := []string{alertHeader(farmName, len(needs), len(quiet))}
+
+	switch {
+	case len(snapshots) == 0:
+		lines = append(lines, "",
+			"This Connect instance shows this module no printers yet, so nothing can be waiting on you.")
+	case len(needs) == 0 && len(quiet) == 0:
+		lines = append(lines, "",
+			"Every printer is reporting and none is waiting on a person.")
+	}
+
+	if len(needs) > 0 {
+		lines = append(lines, "", "Needs you:")
+
+		for _, snapshot := range needs {
+			lines = append(lines, "  "+needsLine(snapshot, muted))
+		}
+	}
+
+	if len(quiet) > 0 {
+		lines = append(lines, "", "Not reporting:")
+
+		for _, snapshot := range quiet {
+			lines = append(lines, "  "+quietLine(snapshot))
+		}
+	}
+
+	lines = append(lines, "", "Alerts in this chat: "+volumeWord(volume)+".", "", volumeSentence(volume))
+
+	rows := make([][]telegram.InlineKeyboardButton, 0, len(needs)+3)
+
+	for _, snapshot := range needs {
+		rows = append(rows, []telegram.InlineKeyboardButton{alertMuteKey(snapshot, muted)})
 	}
 
 	mark := func(word, value string) telegram.InlineKeyboardButton {
@@ -538,18 +587,145 @@ func AlertsPage(volume string) Page {
 		return btn(word, "alv:"+value)
 	}
 
+	rows = append(rows,
+		[]telegram.InlineKeyboardButton{
+			mark("Everything", store.VolumeAll),
+			mark("Errors only", store.VolumeErrors),
+			mark("Off", store.VolumeOff),
+		},
+		[]telegram.InlineKeyboardButton{
+			btn("⟳ Refresh", "rf"),
+			back("fl", "‹ Farm"),
+		},
+	)
+
 	return Page{
 		Screen: store.ScreenAlerts,
-		Text:   line,
-		Keys: keyboard(
-			[]telegram.InlineKeyboardButton{
-				mark("Everything", store.VolumeAll),
-				mark("Errors only", store.VolumeErrors),
-				mark("Off", store.VolumeOff),
-			},
-			[]telegram.InlineKeyboardButton{back("fl", "‹ Farm")},
-		),
+		Text:   trim(strings.Join(lines, "\n")),
+		Keys:   keyboard(rows...),
 	}
+}
+
+// alertHeader is the first line, and it answers the one question a reader has before
+// anything else: is anything waiting on me? It is about alerts and not about a
+// setting, so a screen that also holds a volume choice still says from its first line
+// whether the farm is quiet.
+func alertHeader(farmName string, needs, quiet int) string {
+	held := "nothing needs you"
+
+	switch {
+	case needs == 1:
+		held = "1 printer needs you"
+	case needs > 1:
+		held = fmt.Sprintf("%d printers need you", needs)
+	}
+
+	switch {
+	case quiet == 1:
+		held += " · 1 not reporting"
+	case quiet > 1:
+		held += fmt.Sprintf(" · %d not reporting", quiet)
+	}
+
+	return farmName + " — " + held + "."
+}
+
+// alertGroups splits the farm into what wants a person now and what is not reporting,
+// keeping the two apart.
+//
+// A printer whose issue list carries `awaiting_operator` is the first group whatever
+// else is true of it: a dialog is up and nothing moves until somebody answers it. A
+// printer whose only complaint is `departed` is never in the first group — switched
+// off overnight is not a fault — and it is one of the three things the second group
+// is for, beside a session the host says is closed and a reading the staleness rule
+// has taken the present tense off.
+func alertGroups(snapshots []printer.Snapshot) (needs, quiet []printer.Snapshot) {
+	for _, snapshot := range snapshots {
+		switch {
+		case carriesIssue(snapshot, reasonAwaitingOperator):
+			needs = append(needs, snapshot)
+		case carriesIssue(snapshot, reasonDeparted), !snapshot.Connected, snapshot.Stale:
+			quiet = append(quiet, snapshot)
+		}
+	}
+
+	return needs, quiet
+}
+
+// carriesIssue reports whether a printer's issue list names one reason.
+func carriesIssue(snapshot printer.Snapshot, reason string) bool {
+	for _, issue := range snapshot.Issues {
+		if issue.Reason == reason {
+			return true
+		}
+	}
+
+	return false
+}
+
+// needsLine is one printer waiting on a person: its name, the machine's own words for
+// what it is waiting for, and whether this chat has muted it.
+func needsLine(snapshot printer.Snapshot, muted func(deviceID string) bool) string {
+	line := nameOf(snapshot)
+
+	if dialog := dialogWording(snapshot); dialog != "" {
+		line += " — " + dialog
+	} else {
+		line += " — a dialog is waiting on the machine"
+	}
+
+	if muted != nil && muted(snapshot.ID) {
+		return line + " · muted in this chat"
+	}
+
+	return line
+}
+
+// dialogWording is what the machine says it is waiting on, when the record carried
+// its own words. It is shown and never branched on.
+func dialogWording(snapshot printer.Snapshot) string {
+	for _, issue := range snapshot.Issues {
+		if issue.Reason != reasonAwaitingOperator {
+			continue
+		}
+
+		if held := oneLine(issue.Detail); held != "" {
+			return held
+		}
+	}
+
+	return ""
+}
+
+// quietLine is one printer nobody can hear from: why, and how long it has been.
+func quietLine(snapshot printer.Snapshot) string {
+	heard := "never heard from"
+
+	if !snapshot.LastChange.IsZero() {
+		heard = "last heard " + age(snapshot.Age)
+	}
+
+	switch {
+	case carriesIssue(snapshot, reasonDeparted):
+		return nameOf(snapshot) + " — departed, switched off or unplugged (" + heard + ")"
+	case !snapshot.Connected:
+		return nameOf(snapshot) + " — disconnected (" + heard + ")"
+	}
+
+	return nameOf(snapshot) + " — gone quiet (" + heard + ")"
+}
+
+// alertMuteKey is the one button a printer waiting on a person gets: the mute this
+// chat holds for it, or the way to take it back. The name is clipped for the key and
+// the callback carries the printer's short id, so neither is long.
+func alertMuteKey(snapshot printer.Snapshot, muted func(deviceID string) bool) telegram.InlineKeyboardButton {
+	data := "am:" + Code(snapshot.ID)
+
+	if muted != nil && muted(snapshot.ID) {
+		return btn("Unmute "+clipText(nameOf(snapshot), 20), data)
+	}
+
+	return btn("Mute "+clipText(nameOf(snapshot), 22), data)
 }
 
 // volumeWord is one volume as a sentence reads it.
@@ -564,11 +740,33 @@ func volumeWord(volume string) string {
 	}
 }
 
+// volumeSentence is what one volume sends, in the words this screen has always used.
+func volumeSentence(volume string) string {
+	switch volume {
+	case store.VolumeErrors:
+		return "A print that failed, one nobody can say the end of, and a printer that needs you."
+	case store.VolumeOff:
+		return "Nothing is sent here. The board still answers when somebody asks."
+	}
+
+	return "A print starting, one ending, and a printer that needs you."
+}
+
+// oneLine is text held to one line: a dialog's wording may be several lines on the
+// machine's own screen and a list row is one.
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
 // ---- people --------------------------------------------------------------
 
-// PeoplePage is who is waiting and who is in. It is an admin's screen: the
-// handler that calls it has already asked the store whether the person pressing
-// is an admin.
+// PeoplePage is who is waiting and who is in. It is an admin's screen: the handler
+// that calls it has already asked the store whether the person pressing is an admin.
+//
+// Every row is a person rather than a role: the name Telegram gave, the handle when
+// there is one, and the role as a separate word at the end. Where the profile is
+// unknown the numeric id stands in its place, because the id is a fact and "admin" is
+// not a name.
 func PeoplePage(pending []store.Request, people []store.Person) Page {
 	lines := make([]string, 0, len(pending)+len(people)+4)
 
@@ -578,7 +776,7 @@ func PeoplePage(pending []store.Request, people []store.Person) Page {
 		lines = append(lines, "Waiting:")
 
 		for _, request := range pending {
-			lines = append(lines, "  "+describeRequest(request))
+			lines = append(lines, "  "+requestLine(request))
 		}
 	}
 
@@ -589,12 +787,7 @@ func PeoplePage(pending []store.Request, people []store.Person) Page {
 	}
 
 	for _, person := range people {
-		role := "member"
-		if person.IsAdmin() {
-			role = "admin"
-		}
-
-		lines = append(lines, "  "+personName(person)+" — "+role)
+		lines = append(lines, "  "+personLine(person))
 	}
 
 	rows := make([][]telegram.InlineKeyboardButton, 0, len(pending)+len(people)/2+2)
@@ -629,28 +822,20 @@ func PeoplePage(pending []store.Request, people []store.Person) Page {
 	}
 }
 
-// PersonPage is one admitted person, with the one thing that can be done to
-// them. lastAdmin says the removal would leave the farm with nobody who can admit
-// anybody, which the store refuses.
-func PersonPage(person store.Person, lastAdmin bool) Page {
-	role := "member"
-	if person.IsAdmin() {
-		role = "admin"
-	}
-
-	lines := []string{personName(person) + " — " + role}
-
-	if handle := strings.TrimSpace(person.Username); handle != "" {
-		lines = append(lines, "@"+handle)
-	}
-
-	lines = append(lines, fmt.Sprintf("id %d", person.ID))
+// PersonPage is one admitted person, with the one thing that can be done to them.
+//
+// addedBy is what a screen calls whoever let them in, and empty when that person is
+// no longer on the list or the removal was made through a route. lastAdmin says the
+// removal would leave the farm with nobody who can admit anybody, which the store
+// refuses.
+func PersonPage(person store.Person, addedBy string, lastAdmin bool) Page {
+	lines := []string{personLine(person), "", fmt.Sprintf("id %d", person.ID)}
 
 	if !person.AddedAt.IsZero() {
 		when := person.AddedAt.UTC().Format("2 Jan 2006 15:04") + " UTC"
 
-		if person.AddedBy != 0 {
-			lines = append(lines, fmt.Sprintf("let in by %d on %s", person.AddedBy, when))
+		if held := strings.TrimSpace(addedBy); held != "" {
+			lines = append(lines, "let in by "+held+" on "+when)
 		} else {
 			lines = append(lines, "let in on "+when)
 		}
@@ -674,10 +859,9 @@ func PersonPage(person store.Person, lastAdmin bool) Page {
 	}
 }
 
-// stateOf reads the state word out of a device record's state tree. It is the
-// value the guard's table is keyed by, and it is read live from the record rather
-// than from a reading with an age: whether a printer accepts a verb is a fact
-// about now.
+// stateOf reads the state word out of a device record's state tree. It is the value
+// the guard's table is keyed by, and it is read live from the record rather than from
+// a reading with an age: whether a printer accepts a verb is a fact about now.
 func stateOf(device deviceapi.Device) string {
 	raw, ok := device.State[printer.PathState]
 	if !ok {
@@ -693,6 +877,48 @@ func stateOf(device deviceapi.Device) string {
 	return strings.TrimSpace(word)
 }
 
+// personLine is one person on a list: the name, the handle when Telegram gave one,
+// and the role as a separate fact at the end.
+func personLine(person store.Person) string {
+	return personIdentity(person.Name, person.Username, person.ID) + " · " + roleWord(person)
+}
+
+// requestLine is one stranger at the door in the same shape, with waiting where a
+// role would be.
+func requestLine(request store.Request) string {
+	return personIdentity(request.Name, request.Username, request.ID) + " · waiting"
+}
+
+// personIdentity is the words a line calls somebody: their name, their handle when
+// there is one, and the numeric id where Telegram has given neither. It never answers
+// a role word, because a role is what somebody may do and not who they are.
+func personIdentity(name, username string, id int64) string {
+	parts := make([]string, 0, 2)
+
+	if held := strings.TrimSpace(name); held != "" {
+		parts = append(parts, held)
+	}
+
+	if held := strings.TrimSpace(username); held != "" {
+		parts = append(parts, "@"+held)
+	}
+
+	if len(parts) == 0 {
+		return fmt.Sprintf("%d", id)
+	}
+
+	return strings.Join(parts, " ")
+}
+
+// roleWord is a person's role, as the last fact on a line.
+func roleWord(person store.Person) string {
+	if person.IsAdmin() {
+		return "admin"
+	}
+
+	return "member"
+}
+
 // requestName is what a button calls somebody waiting.
 func requestName(request store.Request) string {
 	if name := strings.TrimSpace(request.Name); name != "" {
@@ -702,7 +928,9 @@ func requestName(request store.Request) string {
 	return fmt.Sprintf("%d", request.ID)
 }
 
-// personName is what a screen calls an admitted person.
+// personName is what a button calls an admitted person: the name for the key, and the
+// handle or the id when Telegram has given no name. The handle and the role belong in
+// the text lines, where there is room for them.
 func personName(person store.Person) string {
 	if name := strings.TrimSpace(person.Name); name != "" {
 		return name
@@ -714,8 +942,6 @@ func personName(person store.Person) string {
 
 	return fmt.Sprintf("%d", person.ID)
 }
-
-// ---- help ----------------------------------------------------------------
 
 // HelpPage says what this bot is, who may press what, and why a button is
 // missing — which is the question a screen that changes with printer state
@@ -732,7 +958,7 @@ func HelpPage(farmName string, guard *Guard, stored bool, subject string) Page {
 		"/start   the menu",
 		"/fleet   every printer, one line each",
 		"/jobs    the last prints that ended",
-		"/alerts  how loud this chat is",
+		"/alerts  what needs you now, and how loud this chat is",
 		"/people  who may use this bot (admins only)",
 		"/help    this",
 		"",

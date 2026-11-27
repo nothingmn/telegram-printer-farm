@@ -81,6 +81,7 @@ type Wire struct {
 	Guard      *Guard
 	Door       *Door
 	Control    *Control
+	Profiles   *Profile
 	FarmName   string
 	Offsets    Offsets
 }
@@ -128,6 +129,7 @@ type Runner struct {
 	guard    *Guard
 	door     *Door
 	control  *Control
+	profiles *Profile
 	farmName string
 	offsets  Offsets
 	now      func() time.Time
@@ -176,6 +178,7 @@ func NewRunner(options RunnerOptions, wire Wire) *Runner {
 		guard:       wire.Guard,
 		door:        wire.Door,
 		control:     wire.Control,
+		profiles:    wire.Profiles,
 		farmName:    wire.FarmName,
 		offsets:     wire.Offsets,
 		now:         options.Now,
@@ -290,6 +293,11 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 
 	user := userOf(message)
 
+	// What Telegram says about a person is fresher than anything the store holds,
+	// so it is recorded as it arrives. It is silent about anybody the allowlist does
+	// not hold: a stranger's name belongs to the door, not to the list.
+	r.profiles.Learn(user)
+
 	if !strings.HasPrefix(strings.TrimSpace(message.Text), "/") {
 		// A chat the bot was added to for notifications carries ordinary
 		// conversation, and answering it would be a bot that talks to itself in a
@@ -399,6 +407,7 @@ func (r *Runner) chatOf(chatID, messageID int64, user telegram.User, args []stri
 		Board:     r.board,
 		Door:      r.door,
 		Control:   r.control,
+		Profiles:  r.profiles,
 		Store:     r.store(),
 		Now:       r.now().UTC(),
 		Logf:      r.logf,

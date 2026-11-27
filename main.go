@@ -276,6 +276,7 @@ type app struct {
 	board     *bot.Board
 	door      *bot.Door
 	control   *bot.Control
+	profiles  *bot.Profile
 	repaint   *bot.Repainter
 	notifier  *notify.Notifier
 	registry  *bot.Registry
@@ -358,6 +359,11 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		next.queue = telegram.NewQueue(next.client, telegram.QueueOptions{Logf: logf})
 		next.board = bot.NewBoard(next.store, next.queue, next.client, logf)
 
+		// What Telegram says about the people the bot answers: an update carries it,
+		// and one getChat fills in anybody whose profile the store never learned.
+		// Both are best effort and neither may fail a command.
+		next.profiles = bot.NewProfile(next.store, next.client, logf)
+
 		// The question this module asks about itself, per printer: installing
 		// grants reading, and control is written on each machine by an
 		// administrator. The principal is `sink:` and the instance's name, which
@@ -372,6 +378,7 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Farm:     next.hands,
 			Guard:    next.guard,
 			Control:  next.control,
+			Store:    next.store,
 			FarmName: sent.FarmName,
 			Logf:     logf,
 		})
@@ -397,6 +404,7 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Guard:      next.guard,
 			Door:       next.door,
 			Control:    next.control,
+			Profiles:   next.profiles,
 			FarmName:   sent.FarmName,
 			Offsets:    next.store,
 		})
@@ -493,6 +501,16 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		}()
 	}
 
+	if next.profiles != nil && next.auth != nil {
+		next.wg.Add(1)
+
+		go func() {
+			defer next.wg.Done()
+
+			next.fillProfiles(ctx)
+		}()
+	}
+
 	if next.repaint != nil {
 		// Two goroutines, one job: the scan is what notices a reading moving, and
 		// the painter is what puts it on a message somebody is looking at. Neither
@@ -581,6 +599,23 @@ func (a *app) markChanged(inner events.Sink) events.Sink {
 
 		a.repaint.Mark(event.DeviceID)
 	}
+}
+
+// profileFillTimeout bounds the whole startup pass over the allowlist, so a slow
+// Telegram does not hold a shutdown open.
+const profileFillTimeout = 30 * time.Second
+
+// fillProfiles asks Telegram who the people on the allowlist are, once, at start.
+//
+// It is one getChat per person and it runs on its own goroutine rather than on the
+// poll: a bot may only ask about somebody who has talked to it, so a refusal is an
+// expected answer. internal/bot/profile.go logs one line per person and retries
+// nothing, and a screen shows the numeric id until somebody learns better.
+func (a *app) fillProfiles(ctx context.Context) {
+	held, cancel := context.WithTimeout(ctx, profileFillTimeout)
+	defer cancel()
+
+	a.profiles.Fill(held, a.auth.People())
 }
 
 // logContact writes one line when a printer goes quiet or answers again. It is a

@@ -40,6 +40,7 @@ type Chat struct {
 	Title     string `json:"title,omitempty"`
 	Username  string `json:"username,omitempty"`
 	FirstName string `json:"first_name,omitempty"`
+	LastName  string `json:"last_name,omitempty"`
 }
 
 // Name is the most human word Telegram gave this chat, for a log line and a
@@ -54,11 +55,14 @@ func (c Chat) Name() string {
 	return strconv.FormatInt(c.ID, 10)
 }
 
-// User is who sent a message.
+// User is who sent a message. The names are what Telegram calls the person now,
+// which is not the same thing as what this module's store holds: a person renames
+// themselves and every update after that carries the new words.
 type User struct {
 	ID        int64  `json:"id"`
 	IsBot     bool   `json:"is_bot,omitempty"`
 	FirstName string `json:"first_name,omitempty"`
+	LastName  string `json:"last_name,omitempty"`
 	Username  string `json:"username,omitempty"`
 }
 

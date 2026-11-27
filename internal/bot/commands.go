@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
@@ -42,8 +43,8 @@ func Register(registry *Registry) error {
 		},
 		{
 			Name:    "alerts",
-			Usage:   "/alerts — how loud this chat is",
-			Summary: "Everything, errors only, or off, in this chat",
+			Usage:   "/alerts — what needs you now, and how loud this chat is",
+			Summary: "What needs attention now, and this chat's alerts",
 			Menu:    true,
 			Run:     alerts,
 		},
@@ -118,14 +119,34 @@ func jobs(_ context.Context, chat *Chat) error {
 // and what the operator asked for.
 const historyLimit = 10
 
-// alerts draws how loud this chat is, and the three buttons that change it.
+// alerts draws what needs a person right now across the farm, and how loud this chat
+// is with the three buttons that change it.
 func alerts(_ context.Context, chat *Chat) error {
-	return chat.Paint(Static(AlertsPage(chat.Doc().Volume(chat.ChatID))))
+	return chat.Paint(Static(alertsPageOf(chat)))
+}
+
+// alertsPageOf renders the alerts screen from the farm as it stands and from this
+// chat's own volume and mutes.
+func alertsPageOf(chat *Chat) Page {
+	doc := chat.Doc()
+
+	var snapshots []printer.Snapshot
+	if chat.Farm != nil {
+		snapshots = chat.Farm.Snapshots()
+	}
+
+	return AlertsPage(chat.FarmName, snapshots, doc.Volume(chat.ChatID),
+		func(deviceID string) bool { return doc.Muted(chat.ChatID, deviceID) })
 }
 
 // people is an admin's screen: who is waiting, who is in, and the buttons that
 // change both. A member gets a plain refusal, and the refusal is logged, because
 // "somebody tried an admin button" is a thing an operator may want to know.
+//
+// It is a builder rather than a static page because somebody whose profile the store
+// never learned is a number on the screen: the ask is one getChat per person per
+// process, and it happens here, on the send queue's goroutine, rather than on the
+// poll's. A refusal is expected and is a log line, never a failed screen.
 func people(_ context.Context, chat *Chat) error {
 	if !chat.Doc().IsAdmin(chat.User.ID) {
 		chat.Logf("user %d pressed %s: not an admin, so refused", chat.User.ID, "/people")
@@ -133,7 +154,13 @@ func people(_ context.Context, chat *Chat) error {
 		return chat.Say("Only an admin may see or change who uses this bot.")
 	}
 
-	return chat.Paint(Static(peoplePageOf(chat.Doc(), chat.Now)))
+	return chat.Paint(func(ctx context.Context) (Page, error) {
+		if chat.Profiles != nil {
+			chat.Profiles.Fill(ctx, chat.Doc().PeopleList())
+		}
+
+		return peoplePageOf(chat.Doc(), chat.Now), nil
+	})
 }
 
 // peoplePageOf renders the admin screen from one document.
@@ -225,7 +252,22 @@ func personPage(chat *Chat, id int64) error {
 
 	lastAdmin := person.IsAdmin() && len(doc.Admins()) == 1
 
-	return chat.Paint(Static(PersonPage(person, lastAdmin)))
+	return chat.Paint(Static(PersonPage(person, addedBy(doc, person), lastAdmin)))
+}
+
+// addedBy is what a screen calls whoever let one person in, and empty when that
+// person is no longer on the list or the removal was made through a route, whose
+// caller is the host's principal and not a person this module can name.
+func addedBy(doc store.Document, person store.Person) string {
+	if person.AddedBy == 0 {
+		return ""
+	}
+
+	if adder, known := doc.PersonByID(person.AddedBy); known {
+		return personIdentity(adder.Name, adder.Username, adder.ID)
+	}
+
+	return fmt.Sprintf("%d", person.AddedBy)
 }
 
 // mute silences one printer in this chat, and says so.
@@ -265,7 +307,50 @@ func setVolume(chat *Chat, volume string) error {
 
 	chat.Logf("chat %d is on alerts: %s", chat.ChatID, volume)
 
-	return chat.Paint(Static(AlertsPage(volume)))
+	return alerts(context.Background(), chat)
+}
+
+// toggleMute mutes one printer in this chat or takes the mute back, from the alerts
+// screen, and answers with the screen as it now stands.
+//
+// It writes the mute the store already keeps for this chat — the same row the
+// notification's [Mute this printer] button writes — and it is a toggle because the
+// screen shows both halves: a printer waiting on a person with its mute on offers the
+// way to hear about it again.
+func toggleMute(chat *Chat, code string) error {
+	if chat.Farm == nil {
+		return chat.Say("No printer has been read yet, so there is nothing to mute.")
+	}
+
+	snapshot, known := Resolve(code, chat.Farm.Snapshots())
+	if !known {
+		return chat.Say("That printer is not one I can see any more, so there is nothing to mute.")
+	}
+
+	muted := chat.Doc().Muted(chat.ChatID, snapshot.ID)
+
+	err := chat.Update(func(doc *store.Document) error {
+		if muted {
+			doc.Unmute(chat.ChatID, snapshot.ID)
+
+			return nil
+		}
+
+		doc.Mute(chat.ChatID, snapshot.ID, chat.Now.UTC())
+
+		return nil
+	})
+	if err != nil {
+		return chat.Sayf("That could not be saved: %v", err)
+	}
+
+	if muted {
+		chat.Logf("chat %d is hearing about printer %s again", chat.ChatID, snapshot.ID)
+	} else {
+		chat.Logf("chat %d muted printer %s from the alerts screen", chat.ChatID, snapshot.ID)
+	}
+
+	return alerts(context.Background(), chat)
 }
 
 // letIn approves one waiting request.

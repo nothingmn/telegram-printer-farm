@@ -3,6 +3,7 @@ package telegram_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -344,5 +345,57 @@ func TestAnUnchangedEditIsNotAFailure(t *testing.T) {
 
 	if !telegram.IsNotModified(err) {
 		t.Fatalf("an unchanged edit was not recognised: %v", err)
+	}
+}
+
+// TestGetChatAsksByNumericID is the profile ask at the wire: the client sends the
+// numeric id this module holds and reads back what Telegram knows about that chat.
+func TestGetChatAsksByNumericID(t *testing.T) {
+	var sent []byte
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/getChat") {
+			t.Errorf("the client dialled %s, want getChat", r.URL.Path)
+		}
+
+		sent, _ = io.ReadAll(r.Body)
+
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"id":502225909,"type":"private",` +
+			`"first_name":"Rob","last_name":"Chartier","username":"robchartier"}}`))
+	}))
+	defer server.Close()
+
+	client := telegram.New("1:token", telegram.Options{BaseURL: server.URL, Attempts: 1})
+
+	chat, err := client.GetChat(context.Background(), 502225909)
+	if err != nil {
+		t.Fatalf("getChat: %v", err)
+	}
+
+	if !strings.Contains(string(sent), `"chat_id":502225909`) {
+		t.Fatalf("the ask carried %s", sent)
+	}
+
+	if chat.FirstName != "Rob" || chat.LastName != "Chartier" || chat.Username != "robchartier" {
+		t.Fatalf("the answer reads %+v", chat)
+	}
+}
+
+// TestAGetChatRefusalIsARefusalAndNotAFault is what a bot meets for somebody who has
+// never messaged it: a 400 that names the chat, not an error a caller cannot read.
+func TestAGetChatRefusalIsARefusalAndNotAFault(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`))
+	}))
+	defer server.Close()
+
+	client := telegram.New("1:token", telegram.Options{BaseURL: server.URL, Attempts: 1})
+
+	_, err := client.GetChat(context.Background(), 1)
+
+	var api *telegram.APIError
+	if !errors.As(err, &api) || api.Code != http.StatusBadRequest {
+		t.Fatalf("the refusal answered %v, want an APIError with 400", err)
 	}
 }

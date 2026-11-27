@@ -37,6 +37,10 @@ type RepaintOptions struct {
 	Guard *Guard
 	// Control answers whether this module may operate a printer, and may be nil.
 	Control *Control
+	// Store is the module's own document, where a chat's alert volume and its
+	// mutes live. It may be nil, and then a repainted alerts screen shows this
+	// chat's defaults.
+	Store *store.Store
 	// FarmName is what the fleet screen calls this farm.
 	FarmName string
 	// Interval and Scan take the constants above when zero.
@@ -87,6 +91,7 @@ type Repainter struct {
 	farm     Printers
 	guard    *Guard
 	control  *Control
+	store    *store.Store
 	farmName string
 	interval time.Duration
 	scan     time.Duration
@@ -132,6 +137,7 @@ func NewRepainter(options RepaintOptions) *Repainter {
 		farm:     options.Farm,
 		guard:    options.Guard,
 		control:  options.Control,
+		store:    options.Store,
 		farmName: options.FarmName,
 		interval: options.Interval,
 		scan:     options.Scan,
@@ -183,7 +189,14 @@ func (r *Repainter) Mark(deviceIDs ...string) {
 }
 
 // shows reports whether one chat's screen draws a printer that has just changed: a
-// card of that printer, or the fleet board, whose every line is one of them.
+// card of that printer, the fleet board, whose every line is one of them, or the
+// alerts screen, which groups the whole farm by what wants a person.
+//
+// The alerts screen is on this list because the two things it is for arrive as
+// durable frames about one printer — an issue list that grows a dialog, and a record
+// that says the session ended — and a screen somebody is looking at that still said
+// "nothing needs you" after a machine stopped and asked for help would be worse than
+// no screen at all.
 //
 // Every other screen is a moment somebody asked for — a stop confirmation, the
 // prints that ended, the people list, the help — and is not redrawn from a
@@ -198,7 +211,7 @@ func shows(view store.View, deviceIDs []string) bool {
 				return true
 			}
 		}
-	case store.ScreenFleet:
+	case store.ScreenFleet, store.ScreenAlerts:
 		return true
 	}
 
@@ -449,6 +462,15 @@ func (r *Repainter) page(ctx context.Context, chatID int64) (Page, error) {
 
 	case store.ScreenFleet:
 		return FleetPage(r.farmName, snapshots, r.now()), nil
+
+	case store.ScreenAlerts:
+		doc := store.Document{}
+		if r.store != nil {
+			doc = r.store.Doc()
+		}
+
+		return AlertsPage(r.farmName, snapshots, doc.Volume(chatID),
+			func(deviceID string) bool { return doc.Muted(chatID, deviceID) }), nil
 	}
 
 	return Page{}, ErrNoPaint
@@ -499,6 +521,14 @@ func readingFingerprint(snapshot printer.Snapshot) string {
 		snapshot.Nozzle.Now.Value, snapshot.Nozzle.Now.Known,
 		snapshot.Bed.Now.Value, snapshot.Bed.Now.Known,
 		snapshot.AxisZ.Value, snapshot.AxisZ.Known)
+
+	// The issue list is what the alerts screen groups the farm by, and a reason or a
+	// machine's own wording appearing is a change that screen draws. It arrives on
+	// the record read rather than on the telemetry lane, which is why it is compared
+	// here as well as marked from the durable frames.
+	for _, issue := range snapshot.Issues {
+		fmt.Fprintf(&held, "%s/%s/%s|", issue.Reason, issue.Severity, issue.Detail)
+	}
 
 	// How long ago is only drawn for a printer that is not reporting or has
 	// finished, so it is only a reason to repaint there — and then in minutes,

@@ -123,6 +123,11 @@ type Chat struct {
 	Board  *Board
 	Door   *Door
 
+	// Profiles fills in what the store does not know about a person's name and
+	// handle, and may be nil: a screen then shows what the store holds, which is the
+	// id until somebody learns better.
+	Profiles *Profile
+
 	// Control answers whether this module may operate a printer, and may be nil:
 	// a handler then offers what the guard accepts, which is what this build did
 	// before the question existed. When it is here, a card whose printer this

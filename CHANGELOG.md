@@ -24,9 +24,20 @@ the route and the setting key, never a function or a file.
 - Notifications, as separate messages: a print starting, a print ending (finished,
   failed, cancelled, or `I don't know how it ended`), and a printer that needs a
   person. Each carries `[Card]` and `[Mute this printer]`.
-- `/jobs` lists the last ten prints that ended. `/alerts` sets this chat's volume to
-  everything, errors only or off. `/people` shows who is waiting and who is in, and
-  lets an admin admit, refuse or remove.
+- `/jobs` lists the last ten prints that ended. `/people` shows who is waiting and who
+  is in, and lets an admin admit, refuse or remove.
+- `/alerts` opens with what needs a person now, across the whole farm: the printers with
+  a dialog up (with the machine's own wording for it), then the printers nothing is
+  being heard from and for how long. `departed` is a printer switched off, so it is
+  never listed as needing a person. Each printer under the first group carries
+  `[Mute this printer]`, and a muted one says so and offers `[Unmute …]`. The screen
+  repaints itself when a printer starts waiting or stops reporting.
+- `/alerts` sets this chat's volume to everything, errors only or off, under the live
+  section.
+- A person is named by Telegram's own profile: their first and last name, their
+  `@username`, and their role at the end. The profile is learned from their next
+  message or button press, and asked for directly with `getChat` when the store has
+  never held one.
 - The door: a stranger's message or `/start` becomes a join request, and every admin
   gets a private prompt with `[Let in]` and `[Deny]`.
 - The settings `admin_user_id` names the first admin. It is written into the module's
@@ -39,6 +50,10 @@ the route and the setting key, never a function or a file.
 
 ### Changed
 
+- The first admin is written into the store with their numeric id and role and no
+  name, and a document that still says `the first admin` is repaired on the next start.
+  A name this module invented is worse than the id, which is a fact: the screen shows
+  the id until Telegram says what the person is called.
 - The bot's state moved into one document with schema version 2. A version 1
   document is upgraded on the first start: its chats are kept, and the one-time
   pairing code is dropped because the door is now an admin's approval.

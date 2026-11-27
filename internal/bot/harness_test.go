@@ -455,6 +455,7 @@ func (h *harness) repainter() *Repainter {
 		Farm:     h.farm,
 		Guard:    h.chat.Guard,
 		Control:  h.control,
+		Store:    h.store,
 		FarmName: h.chat.FarmName,
 		Now:      h.clock.now,
 		Logf:     h.logs.logf,

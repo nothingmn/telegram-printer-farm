@@ -72,6 +72,11 @@ docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -e GOCACHE=/tmp/gocache -e
 - **Stop.** A confirmation in place naming percent done, time left and the material, with a nonce that
   dies in 60 s and is bound to the chat and the print. Every refusal path is logged with which check
   failed.
+- **Alerts and people.** `/alerts` opens with what wants a person now — printers with a dialog up,
+  then printers nothing is being heard from — and puts this chat's volume and its per-printer mutes
+  underneath; it repaints itself when either changes. `/people` names people by Telegram's own
+  profile (name, `@handle`, then the role on the end), learned from their next update or one
+  `getChat`, so no row prints "the first admin" or a bare role word.
 - **Notifications.** Separate messages for a print starting, a print ending (finished / failed /
   cancelled / *I don't know how it ended*), and a printer that needs a person (`awaiting_operator`,
   repeated at most every 10 minutes). Each carries `[Card]` and `[Mute this printer]`. Per-chat volume

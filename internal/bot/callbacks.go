@@ -55,6 +55,9 @@ const (
 	cbDeny = "dn"
 	// cbVolume sets this chat's volume: "alv:<all|errors|off>".
 	cbVolume = "alv"
+	// cbAlertsMute mutes or unmutes one printer from the alerts screen:
+	// "am:<code>". It is the mute this chat already holds, not a second one.
+	cbAlertsMute = "am"
 )
 
 // MaxCallbackBytes is what Telegram carries in one button. A test holds every
@@ -76,6 +79,10 @@ func (r *Runner) pressed(ctx context.Context, press *telegram.CallbackQuery) {
 	}
 
 	chat := r.chatOf(press.Message.Chat.ID, press.Message.MessageID, press.From, nil)
+
+	// A press is a person talking to the bot as surely as a message is, and what
+	// Telegram says about them is fresher than anything the store holds.
+	r.profiles.Learn(press.From)
 
 	// A button press is a message, and a stranger is a stranger however they
 	// arrived. The door records the request and tells the admins; the press
@@ -151,6 +158,8 @@ func (r *Runner) route(ctx context.Context, chat *Chat, verb, argument string) (
 		return "Muted.", r.done(chat, func() error { return mute(chat, argument) })
 	case cbVolume:
 		return "Saved.", r.done(chat, func() error { return setVolume(chat, argument) })
+	case cbAlertsMute:
+		return "Saved.", r.done(chat, func() error { return toggleMute(chat, argument) })
 	case cbPerson:
 		id, err := strconv.ParseInt(argument, 10, 64)
 		if err != nil || id == 0 {

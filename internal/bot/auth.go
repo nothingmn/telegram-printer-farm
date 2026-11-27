@@ -120,6 +120,13 @@ func (a *Authorizer) BindChat(chatID int64, title, kind string) (bool, error) {
 	return added, nil
 }
 
+// seedPlaceholder is the name an older release wrote for the first admin, before
+// there was anything better to call them. It is not a name: a screen that printed it
+// said "the first admin" where a person belongs. A document that still carries it is
+// repaired at start rather than shown, and the screen falls back to the numeric id
+// until Telegram answers with the real profile — see internal/bot/profile.go.
+const seedPlaceholder = "the first admin"
+
 // Seed writes the first admin from the settings into the allowlist, once in the
 // life of a document.
 //
@@ -127,19 +134,40 @@ func (a *Authorizer) BindChat(chatID int64, title, kind string) (bool, error) {
 // the person who can admit everybody else, and from the first start the store is
 // where the list lives. A second start reads Seeded and does nothing, so an admin
 // removed in Telegram does not come back when the module restarts.
+//
+// The person is written with their id and their role and no name at all. A name this
+// module made up is worse than no name: the screen puts the id where the name would
+// be, which is a fact, and the first update from that person — or one getChat at
+// start — fills in what Telegram says they are called.
 func (a *Authorizer) Seed(adminID int64) error {
-	if adminID == 0 || a.store == nil {
+	if a.store == nil {
 		return nil
 	}
 
 	doc := a.store.Doc()
-	if doc.Seeded {
+	placeholder := carriesSeedPlaceholder(doc)
+
+	if adminID == 0 && !placeholder {
+		return nil
+	}
+
+	if doc.Seeded && !placeholder {
 		return nil
 	}
 
 	at := a.now().UTC()
 
 	return a.store.Update(func(held *store.Document) error {
+		for index := range held.People {
+			if held.People[index].Name == seedPlaceholder {
+				held.People[index].Name = ""
+			}
+		}
+
+		if adminID == 0 {
+			return nil
+		}
+
 		held.Seeded = true
 
 		if person, known := held.PersonByID(adminID); known {
@@ -158,11 +186,22 @@ func (a *Authorizer) Seed(adminID int64) error {
 
 		return held.AddPerson(store.Person{
 			ID:      adminID,
-			Name:    "the first admin",
 			Role:    store.RoleAdmin,
 			AddedAt: at,
 		})
 	})
+}
+
+// carriesSeedPlaceholder reports whether a document still holds the name an older
+// release invented for the seeded admin.
+func carriesSeedPlaceholder(doc store.Document) bool {
+	for _, person := range doc.People {
+		if person.Name == seedPlaceholder {
+			return true
+		}
+	}
+
+	return false
 }
 
 // AddMember writes one person onto the allowlist. It is the operator's route,

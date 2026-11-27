@@ -487,6 +487,27 @@ func (d Document) Admins() []Person {
 // People is the allowlist in the order people were admitted.
 func (d Document) PeopleList() []Person { return append([]Person(nil), d.People...) }
 
+// SetProfile records what Telegram says one person's name and handle are.
+//
+// It is a fact learned from an update or from getChat and never a decision about who
+// somebody is: the numeric id remains the identity, and a name is what a screen calls
+// them. A person the allowlist does not hold is refused rather than created — being
+// named is not being admitted.
+func (d *Document) SetProfile(id int64, name, username string) error {
+	for index := range d.People {
+		if d.People[index].ID != id {
+			continue
+		}
+
+		d.People[index].Name = strings.TrimSpace(name)
+		d.People[index].Username = strings.TrimSpace(username)
+
+		return nil
+	}
+
+	return ErrNoSuchPerson
+}
+
 // AddPerson adds a person, refusing one already held and one with no role.
 func (d *Document) AddPerson(person Person) error {
 	if d.Allowed(person.ID) {

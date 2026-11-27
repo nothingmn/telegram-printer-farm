@@ -123,15 +123,18 @@ func TestEveryButtonCarriesAShortIDAndNeverAName(t *testing.T) {
 		Requests:      []store.Request{{ID: 9, Name: "Robin"}},
 	}
 
+	waiting := snapshotOf("abc", "ATTENTION", true)
+	waiting.Issues = []printer.Issue{{Reason: reasonAwaitingOperator, Severity: "error", Detail: "Filament runout"}}
+
 	pages := []Page{
 		MenuPage("Garage farm"),
 		FleetPage("Garage farm", []printer.Snapshot{long}, time.Now()),
 		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}),
 		StopPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), "abcdefgh"),
 		JobsPage(nil, time.Now()),
-		AlertsPage(store.VolumeAll),
+		AlertsPage("Garage farm", []printer.Snapshot{waiting}, store.VolumeAll, nil),
 		PeoplePage(doc.PendingRequests(time.Now()), doc.PeopleList()),
-		PersonPage(doc.People[0], false),
+		PersonPage(doc.People[0], "", false),
 		HelpPage("Garage farm", guard, true, "sink:telegram-printer-farm"),
 	}
 
@@ -329,4 +332,188 @@ func contains(list []string, want string) bool {
 	}
 
 	return false
+}
+
+// TestTheAlertsScreenSeparatesWhatWantsAPersonFromWhatIsNotReporting is the two groups
+// the operator asked for, kept apart because they mean different things: a dialog up
+// on a machine wants a person to walk over, and a printer nobody can hear from is a
+// question about the power or the network.
+func TestTheAlertsScreenSeparatesWhatWantsAPersonFromWhatIsNotReporting(t *testing.T) {
+	dialog := snapshotOf("abc", "ATTENTION", true)
+	dialog.Name = "Hermes MK4"
+	dialog.Issues = []printer.Issue{{
+		Reason: reasonAwaitingOperator, Severity: "error", Detail: "Filament runout detected",
+	}}
+
+	unplugged := snapshotOf("def", "PRINTING", false)
+	unplugged.Name = "Mini garage"
+	unplugged.Age = 2 * time.Hour
+
+	departed := snapshotOf("ghi", "IDLE", true)
+	departed.Name = "Old MK3"
+	departed.Issues = []printer.Issue{{Reason: reasonDeparted, Severity: "warning"}}
+	departed.Age = 5 * time.Hour
+
+	page := AlertsPage("Garage farm", []printer.Snapshot{dialog, unplugged, departed}, store.VolumeAll, nil)
+
+	needsAt, notAt := strings.Index(page.Text, "Needs you:"), strings.Index(page.Text, "Not reporting:")
+
+	if needsAt < 0 || notAt < 0 || notAt < needsAt {
+		t.Fatalf("the two groups are not drawn in order:\n%s", page.Text)
+	}
+
+	needs := page.Text[needsAt:notAt]
+
+	if !strings.Contains(needs, "Hermes MK4 — Filament runout detected") {
+		t.Fatalf("the needs-you section reads %q, want the dialog's own words", needs)
+	}
+
+	if strings.Contains(needs, "Mini garage") || strings.Contains(needs, "Old MK3") {
+		t.Fatalf("a printer nobody can hear from is under Needs you:\n%s", page.Text)
+	}
+
+	quiet := page.Text[notAt:]
+
+	for _, want := range []string{"Mini garage — disconnected (last heard 2h ago)", "Old MK3 — departed"} {
+		if !strings.Contains(quiet, want) {
+			t.Fatalf("the not-reporting section %q does not say %q", quiet, want)
+		}
+	}
+
+	if first := strings.SplitN(page.Text, "\n", 2)[0]; first != "Garage farm — 1 printer needs you · 2 not reporting." {
+		t.Fatalf("the first line reads %q", first)
+	}
+}
+
+// TestAnAlertsScreenWithNothingWaitingReadsAsGoodNews is the sentence a farmer reads
+// when the answer is nothing: the first line says so, the screen does not print two
+// empty headings, and the configuration is still under it, unchanged.
+func TestAnAlertsScreenWithNothingWaitingReadsAsGoodNews(t *testing.T) {
+	page := AlertsPage("Garage farm", []printer.Snapshot{snapshotOf("abc", "PRINTING", true)},
+		store.VolumeErrors, nil)
+
+	if first := strings.SplitN(page.Text, "\n", 2)[0]; first != "Garage farm — nothing needs you." {
+		t.Fatalf("the first line reads %q", first)
+	}
+
+	if !strings.Contains(page.Text, "Every printer is reporting and none is waiting on a person.") {
+		t.Fatalf("the screen does not say the farm is quiet:\n%s", page.Text)
+	}
+
+	if strings.Contains(page.Text, "Needs you:") || strings.Contains(page.Text, "Not reporting:") {
+		t.Fatalf("a quiet alerts screen prints a group heading:\n%s", page.Text)
+	}
+
+	if !strings.Contains(page.Text, "Alerts in this chat: errors only.") {
+		t.Fatalf("the volume line is missing:\n%s", page.Text)
+	}
+
+	if !contains(labels(page.Keys), "• Errors only") {
+		t.Fatalf("the volume buttons read %v", labels(page.Keys))
+	}
+}
+
+// TestAnAlertsScreenOnAFarmWithNoPrintersSaysWhy is the other quiet farm: nothing has
+// been read, which is not the same sentence as "every printer is reporting".
+func TestAnAlertsScreenOnAFarmWithNoPrintersSaysWhy(t *testing.T) {
+	page := AlertsPage("Garage farm", nil, store.VolumeAll, nil)
+
+	if !strings.Contains(page.Text, "no printers yet") {
+		t.Fatalf("the screen reads %q", page.Text)
+	}
+}
+
+// TestAMutedPrinterShowsAsMutedAndOffersTheWayBack is the per-printer control: the
+// mute the store already keeps for this chat, drawn on the screen that groups by what
+// wants a person.
+func TestAMutedPrinterShowsAsMutedAndOffersTheWayBack(t *testing.T) {
+	dialog := snapshotOf("abc", "ATTENTION", true)
+	dialog.Name = "Hermes MK4"
+	dialog.Issues = []printer.Issue{{Reason: reasonAwaitingOperator, Severity: "error"}}
+
+	page := AlertsPage("Garage farm", []printer.Snapshot{dialog}, store.VolumeAll,
+		func(deviceID string) bool { return deviceID == "abc" })
+
+	if !strings.Contains(page.Text, "Hermes MK4 — a dialog is waiting on the machine · muted in this chat") {
+		t.Fatalf("the muted row reads %q", page.Text)
+	}
+
+	if !contains(labels(page.Keys), "Unmute Hermes MK4") {
+		t.Fatalf("the buttons read %v", labels(page.Keys))
+	}
+}
+
+// TestAPersonIsRenderedAsAPersonNotARoleWord is the screen the operator rejected —
+// "502225909 — admin". A row now reads as the name, the handle when Telegram gave one,
+// and the role as a separate fact at the end.
+func TestAPersonIsRenderedAsAPersonNotARoleWord(t *testing.T) {
+	page := PeoplePage(
+		[]store.Request{{ID: 9, Name: "Robin", Username: "robin"}},
+		[]store.Person{
+			{ID: 502225909, Name: "Rob Chartier", Username: "robchartier", Role: store.RoleAdmin},
+			{ID: 7, Role: store.RoleAdmin},
+		},
+	)
+
+	for _, want := range []string{
+		"  Robin @robin · waiting",
+		"  Rob Chartier @robchartier · admin",
+		"  7 · admin",
+	} {
+		if !strings.Contains(page.Text, want) {
+			t.Fatalf("the people screen %q does not carry %q", page.Text, want)
+		}
+	}
+
+	if strings.Contains(page.Text, "the first admin") {
+		t.Fatalf("a row invents a name:\n%s", page.Text)
+	}
+
+	for _, line := range strings.Split(page.Text, "\n") {
+		if held := strings.TrimSpace(line); held == "admin" || held == "member" {
+			t.Fatalf("a row is nothing but a role: %q", line)
+		}
+	}
+}
+
+// TestAPersonWithNothingInTheirProfileShowsTheIDRatherThanARoleWord is the seeded
+// admin's row before Telegram has answered: the id is a fact and "admin" is not a name.
+func TestAPersonWithNothingInTheirProfileShowsTheIDRatherThanARoleWord(t *testing.T) {
+	page := PeoplePage(nil, []store.Person{{ID: 502225909, Role: store.RoleAdmin}})
+
+	if !strings.Contains(page.Text, "  502225909 · admin") {
+		t.Fatalf("the row reads %q", page.Text)
+	}
+
+	// A person whose name is known and whose handle is not needs no id in the middle of
+	// the line: the name is the identity.
+	named := PeoplePage(nil, []store.Person{{ID: 10, Name: "Robin", Role: store.RoleMember}})
+
+	if !strings.Contains(named.Text, "  Robin · member") {
+		t.Fatalf("the row reads %q", named.Text)
+	}
+}
+
+// TestThePersonScreenNamesThemAndWhoLetThemIn is the same treatment one screen deeper: a
+// person at the top, and a person where "let in by 502225909" used to be.
+func TestThePersonScreenNamesThemAndWhoLetThemIn(t *testing.T) {
+	person := store.Person{
+		ID:      7,
+		Name:    "Robin",
+		Role:    store.RoleMember,
+		AddedBy: 502225909,
+		AddedAt: time.Date(2026, 11, 27, 15, 4, 0, 0, time.UTC),
+	}
+
+	page := PersonPage(person, "Rob Chartier @robchartier", false)
+
+	for _, want := range []string{
+		"Robin · member",
+		"id 7",
+		"let in by Rob Chartier @robchartier on 27 Nov 2026 15:04 UTC",
+	} {
+		if !strings.Contains(page.Text, want) {
+			t.Fatalf("the person screen %q does not say %q", page.Text, want)
+		}
+	}
 }

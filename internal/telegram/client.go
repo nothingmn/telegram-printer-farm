@@ -256,6 +256,18 @@ func (c *Client) SetMyCommands(ctx context.Context, commands []BotCommand) error
 	return c.callWithin(ctx, "setMyCommands", sendTimeout, map[string]any{"commands": commands}, nil)
 }
 
+// GetChat asks what Telegram knows about one chat, by the numeric id this module
+// holds. A bot may only ask about somebody who has talked to it, so a refusal here
+// is an ordinary answer ("chat not found") rather than a fault of the module's: the
+// caller is internal/bot/profile.go, which says so once and stops asking.
+func (c *Client) GetChat(ctx context.Context, chatID int64) (Chat, error) {
+	var chat Chat
+
+	err := c.callWithin(ctx, "getChat", sendTimeout, map[string]any{"chat_id": chatID}, &chat)
+
+	return chat, err
+}
+
 // callWithin runs one call under a deadline of its own.
 func (c *Client) callWithin(ctx context.Context, method string, limit time.Duration, params, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)

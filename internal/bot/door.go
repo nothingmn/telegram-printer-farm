@@ -242,9 +242,11 @@ func requestButtons(id int64) *telegram.InlineKeyboardMarkup {
 	}}}
 }
 
-// displayName is the closest thing Telegram gave to a person's name.
+// displayName is the closest thing Telegram gave to a person's name: the whole name
+// when it gave one, their handle when it gave only that, and their id when it gave
+// neither — never a word this package made up.
 func displayName(person telegram.User) string {
-	for _, held := range []string{person.FirstName, person.Username} {
+	for _, held := range []string{fullName(person.FirstName, person.LastName), person.Username} {
 		if trimmed := strings.TrimSpace(held); trimmed != "" {
 			return trimmed
 		}
