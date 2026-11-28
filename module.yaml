@@ -104,4 +104,4 @@ egress:
     ports: [443]
     from: process
     why: Polls for commands and button presses, and sends the farm board and notifications. Outbound only; the module serves no webhook and listens on no port of its own.
-    sends: Printer names, their state words, job progress and time left, the job's file name and material, nozzle and bed temperatures and their targets, the z height, the wording of any dialog the machine is waiting on, and the numeric ids, names and usernames of the people the operator admitted. The bot token travels in the request path.
+    sends: Printer names, state words, job progress, time left, file name, material, nozzle and bed temperatures and targets, z height, any dialog the machine is waiting on, and the ids, names and usernames of people the operator admitted. The token travels in the request path.
