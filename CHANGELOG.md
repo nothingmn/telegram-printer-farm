@@ -7,7 +7,7 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
-## 0.2.0 - unreleased
+## 0.2.0 - 2026-11-28
 
 ### Added
 

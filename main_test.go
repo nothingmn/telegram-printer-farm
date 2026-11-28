@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +124,81 @@ func TestASavedScreenIsMadeAnAudienceAtStart(t *testing.T) {
 
 	if !found {
 		t.Fatalf("the saved screen's chat was not made an audience: %v", st.Doc().FarmChats())
+	}
+}
+
+// TestEveryDialIsDeclared is R3's mechanical half: a new place this module opens a
+// connection must fail the build until somebody declares it in the manifest. The
+// allow-list is a file, not a rule about files, because the answer to "may this
+// dial" is the operator's approval and not a naming convention.
+func TestEveryDialIsDeclared(t *testing.T) {
+	// The only file that opens a connection today, and the egress entry it answers
+	// to is the one below.
+	allowed := map[string]bool{
+		filepath.Join("internal", "telegram", "client.go"): true,
+	}
+
+	shapes := []string{"http.Client{", "http.NewRequest", "net.Dial", "net.DialUDP", ".Do("}
+
+	var found []string
+
+	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+
+		if entry.IsDir() {
+			if entry.Name() == ".git" || entry.Name() == ".core" || entry.Name() == "ui" {
+				return fs.SkipDir
+			}
+
+			return nil
+		}
+
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+
+		body, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil
+		}
+
+		for _, shape := range shapes {
+			if bytes.Contains(body, []byte(shape)) {
+				found = append(found, path)
+
+				break
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the tree: %v", err)
+	}
+
+	if len(found) == 0 {
+		t.Fatalf("no dial site was found at all, so this test is not looking at the tree it thinks")
+	}
+
+	for _, path := range found {
+		if !allowed[path] {
+			t.Errorf("%s opens a connection and the manifest has no entry justified for it", path)
+		}
+	}
+
+	manifest, err := os.ReadFile("module.yaml")
+	if err != nil {
+		t.Fatalf("read the manifest: %v", err)
+	}
+
+	if !bytes.Contains(manifest, []byte("host: api.telegram.org")) {
+		t.Errorf("the client dials api.telegram.org and module.yaml declares no egress for that host")
+	}
+
+	if !bytes.Contains(manifest, []byte("ports: [443]")) {
+		t.Errorf("module.yaml does not declare the port the client dials")
 	}
 }
 

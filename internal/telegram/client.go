@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -169,8 +170,10 @@ type Options struct {
 
 // Client speaks the Bot API to one bot.
 type Client struct {
-	token    string
-	base     string
+	token string
+	base  string
+	// host is the host the base URL names, kept so every call can be held to it.
+	host     string
 	http     *http.Client
 	now      func() time.Time
 	sleep    func(ctx context.Context, d time.Duration) error
@@ -188,7 +191,17 @@ func New(token string, options Options) *Client {
 		// No overall timeout: a long poll is held open by the server for as long
 		// as its own `timeout` says, and the per-call context is the deadline
 		// that matters.
-		options.HTTP = &http.Client{Timeout: 0}
+		options.HTTP = &http.Client{
+			Timeout: 0,
+			// A redirect is not a road out of the declared space. The manifest tells
+			// the operator this module connects to api.telegram.org and nowhere else,
+			// and the platform does not enforce that; this does. A 3xx answered by a
+			// proxy, or by anything that has taken the name, must not be followed to
+			// a host nobody approved.
+			CheckRedirect: func(request *http.Request, via []*http.Request) error {
+				return fmt.Errorf("%w: a redirect to %s was refused", errOutsideDeclaredSpace, request.URL.Host)
+			},
+		}
 	}
 
 	if options.Now == nil {
@@ -206,6 +219,7 @@ func New(token string, options Options) *Client {
 	return &Client{
 		token:    strings.TrimSpace(token),
 		base:     strings.TrimSuffix(options.BaseURL, "/"),
+		host:     hostOf(options.BaseURL),
 		http:     options.HTTP,
 		now:      options.Now,
 		sleep:    options.Sleep,
@@ -340,8 +354,44 @@ func (c *Client) call(ctx context.Context, method string, params, into any) erro
 	}
 }
 
+// errOutsideDeclaredSpace is a call to a host the manifest does not declare.
+var errOutsideDeclaredSpace = errors.New("telegram: the address is outside the host this module declares")
+
+// hostOf reads the host out of the base URL.
+func hostOf(base string) string {
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+
+	return parsed.Host
+}
+
+// checkDeclared refuses any address whose host is not the one the base URL names.
+//
+// Every URL this client builds comes from the base, so a mismatch here means
+// something rewrote it — a redirect that slipped through, a caller that passed a
+// whole URL where a method name belonged. The answer is a refusal, not a dial: the
+// egress entry is a promise to the operator about what this process reaches.
+func (c *Client) checkDeclared(address string) error {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return fmt.Errorf("telegram: the address is not a URL: %w", err)
+	}
+
+	if c.host == "" || parsed.Host != c.host {
+		return fmt.Errorf("%w: %s", errOutsideDeclaredSpace, parsed.Host)
+	}
+
+	return nil
+}
+
 // once makes one request.
 func (c *Client) once(ctx context.Context, url, method string, body []byte, into any) error {
+	if err := c.checkDeclared(url); err != nil {
+		return &callError{method: method, text: err.Error(), cause: err}
+	}
+
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return &callError{method: method, text: "build the request", cause: err}

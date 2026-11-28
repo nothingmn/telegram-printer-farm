@@ -148,17 +148,13 @@ func statusRoute(w http.ResponseWriter, r *http.Request) {
 		"uptime_seconds": int(time.Since(current.startedAt).Seconds()),
 		"printers":       shown,
 		"printer_count":  len(shown),
-		"watch": map[string]any{
-			"ticks":       current.watch.Ticks(),
-			"transitions": current.watch.Counts(),
-			"events":      current.events.Counts(),
-		},
-		"telegram":      current.telegramStatus(),
-		"store":         current.storeStatus(),
-		"people":        current.peopleList(),
-		"chats":         current.chatList(),
-		"alerts":        current.alerts(),
-		"notifications": current.notificationCounts(),
+		"watch":          current.watchStatus(len(shown), len(snapshots)),
+		"telegram":       current.telegramStatus(),
+		"store":          current.storeStatus(),
+		"people":         current.peopleList(),
+		"chats":          current.chatList(),
+		"alerts":         current.alerts(),
+		"notifications":  current.notificationCounts(),
 	})
 }
 
@@ -559,6 +555,33 @@ func describePrinter(snapshot printer.Snapshot) printerStatus {
 	}
 
 	return held
+}
+
+// watchStatus is the module's own counters, and the rule that keeps them honest.
+//
+// The counters are the module's, over every printer it is granted — not over the
+// caller's list. A caller who may see one printer of four would read totals that
+// include the other three, which leaks the fleet by arithmetic even though the
+// printer list beside it is filtered. So the counters are answered only when the
+// caller's visible set is the whole of what this module reads, and otherwise they
+// say why they are withheld rather than being quietly filtered into a number that
+// means something else.
+func (a *app) watchStatus(shownCount, total int) map[string]any {
+	if a.watch == nil || a.events == nil {
+		return map[string]any{"available": false}
+	}
+
+	if shownCount != total {
+		return map[string]any{
+			"withheld": "this module reads printers that are not in your list, so its counters would count them",
+		}
+	}
+
+	return map[string]any{
+		"ticks":       a.watch.Ticks(),
+		"transitions": a.watch.Counts(),
+		"events":      a.events.Counts(),
+	}
 }
 
 // storeStatus is what the status answer says about the module's own document.

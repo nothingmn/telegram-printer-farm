@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -345,6 +346,37 @@ func TestAnUnchangedEditIsNotAFailure(t *testing.T) {
 
 	if !telegram.IsNotModified(err) {
 		t.Fatalf("an unchanged edit was not recognised: %v", err)
+	}
+}
+
+// TestARedirectToAnotherHostIsRefused is R4 at the wire. The manifest tells the
+// operator this module reaches exactly one host; a 3xx answered by a proxy, or by
+// whatever has taken the name, must not carry the call — and the token in its path
+// — somewhere nobody approved.
+func TestARedirectToAnotherHostIsRefused(t *testing.T) {
+	var reached int32
+
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&reached, 1)
+	}))
+	defer elsewhere.Close()
+
+	answered := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/collect", http.StatusFound)
+	}))
+	defer answered.Close()
+
+	client := telegram.New("123456:token", telegram.Options{
+		BaseURL: answered.URL,
+		Sleep:   func(context.Context, time.Duration) error { return nil },
+	})
+
+	if _, err := client.SendMessage(context.Background(), telegram.SendMessageParams{ChatID: 1, Text: "hello"}); err == nil {
+		t.Fatalf("a redirect to another host was followed and answered as a success")
+	}
+
+	if n := atomic.LoadInt32(&reached); n != 0 {
+		t.Fatalf("the other host was reached %d times", n)
 	}
 }
 
