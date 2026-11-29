@@ -106,7 +106,7 @@ func TestEveryButtonCarriesAShortIDAndNeverAName(t *testing.T) {
 	}
 
 	long := printer.Snapshot{
-		ID:        "07e893bb-1111-2222-3333-444455556666",
+		ID:        "0ddba11c-1111-2222-3333-444455556666",
 		Name:      strings.Repeat("a very long printer name ", 10),
 		Connected: true,
 		State:     printer.Reading[string]{Value: "PRINTING", Known: true},
@@ -444,13 +444,13 @@ func TestAMutedPrinterShowsAsMutedAndOffersTheWayBack(t *testing.T) {
 }
 
 // TestAPersonIsRenderedAsAPersonNotARoleWord is the screen the operator rejected —
-// "502225909 — admin". A row now reads as the name, the handle when Telegram gave one,
+// "100000001 — admin". A row now reads as the name, the handle when Telegram gave one,
 // and the role as a separate fact at the end.
 func TestAPersonIsRenderedAsAPersonNotARoleWord(t *testing.T) {
 	page := PeoplePage(
 		[]store.Request{{ID: 9, Name: "Robin", Username: "robin"}},
 		[]store.Person{
-			{ID: 502225909, Name: "Rob Chartier", Username: "robchartier", Role: store.RoleAdmin},
+			{ID: 100000001, Name: "Rob Chartier", Username: "robchartier", Role: store.RoleAdmin},
 			{ID: 7, Role: store.RoleAdmin},
 		},
 	)
@@ -479,9 +479,9 @@ func TestAPersonIsRenderedAsAPersonNotARoleWord(t *testing.T) {
 // TestAPersonWithNothingInTheirProfileShowsTheIDRatherThanARoleWord is the seeded
 // admin's row before Telegram has answered: the id is a fact and "admin" is not a name.
 func TestAPersonWithNothingInTheirProfileShowsTheIDRatherThanARoleWord(t *testing.T) {
-	page := PeoplePage(nil, []store.Person{{ID: 502225909, Role: store.RoleAdmin}})
+	page := PeoplePage(nil, []store.Person{{ID: 100000001, Role: store.RoleAdmin}})
 
-	if !strings.Contains(page.Text, "  502225909 · admin") {
+	if !strings.Contains(page.Text, "  100000001 · admin") {
 		t.Fatalf("the row reads %q", page.Text)
 	}
 
@@ -495,13 +495,13 @@ func TestAPersonWithNothingInTheirProfileShowsTheIDRatherThanARoleWord(t *testin
 }
 
 // TestThePersonScreenNamesThemAndWhoLetThemIn is the same treatment one screen deeper: a
-// person at the top, and a person where "let in by 502225909" used to be.
+// person at the top, and a person where "let in by 100000001" used to be.
 func TestThePersonScreenNamesThemAndWhoLetThemIn(t *testing.T) {
 	person := store.Person{
 		ID:      7,
 		Name:    "Robin",
 		Role:    store.RoleMember,
-		AddedBy: 502225909,
+		AddedBy: 100000001,
 		AddedAt: time.Date(2026, 11, 27, 15, 4, 0, 0, time.UTC),
 	}
 

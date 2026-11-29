@@ -42,16 +42,16 @@ func (g *getChat) asked() []int64 {
 }
 
 // TestTheSeededAdminsProfileIsFilledInFromTheirNextUpdate is the row the operator
-// rejected — "502225909 — admin" — and the first of the two lanes that fixes it: the
+// rejected — "100000001 — admin" — and the first of the two lanes that fixes it: the
 // update that person sends carries their own name, and it is recorded as it arrives.
 func TestTheSeededAdminsProfileIsFilledInFromTheirNextUpdate(t *testing.T) {
 	f := newFixture(t)
 
-	if err := f.auth.Seed(502225909); err != nil {
+	if err := f.auth.Seed(100000001); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	person, known := f.store.Doc().PersonByID(502225909)
+	person, known := f.store.Doc().PersonByID(100000001)
 	if !known {
 		t.Fatal("the seeded admin is not on the list")
 	}
@@ -62,14 +62,14 @@ func TestTheSeededAdminsProfileIsFilledInFromTheirNextUpdate(t *testing.T) {
 
 	f.runner.profiles = NewProfile(f.store, &getChat{}, t.Logf)
 
-	update := fleetUpdate(1, 502225909, "private")
+	update := fleetUpdate(1, 100000001, "private")
 	update.Message.From.FirstName = "Rob"
 	update.Message.From.LastName = "Chartier"
 	update.Message.From.Username = "robchartier"
 
 	f.runner.handle(context.Background(), update)
 
-	person, _ = f.store.Doc().PersonByID(502225909)
+	person, _ = f.store.Doc().PersonByID(100000001)
 
 	if person.Name != "Rob Chartier" || person.Username != "robchartier" {
 		t.Fatalf("the admin reads as %q @%q, want Rob Chartier @robchartier", person.Name, person.Username)
@@ -82,20 +82,20 @@ func TestAGetChatFillsInAProfileTheStoreNeverLearned(t *testing.T) {
 	h := newHarness(t)
 
 	auth := NewAuthorizer(h.store, h.logs.logf)
-	if err := auth.Seed(502225909); err != nil {
+	if err := auth.Seed(100000001); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	asked := &getChat{answer: map[int64]telegram.Chat{
-		502225909: {
-			ID: 502225909, Type: "private", FirstName: "Rob", LastName: "Chartier", Username: "robchartier",
+		100000001: {
+			ID: 100000001, Type: "private", FirstName: "Rob", LastName: "Chartier", Username: "robchartier",
 		},
 	}}
 
 	profiles := NewProfile(h.store, asked, h.logs.logf)
 	profiles.Fill(context.Background(), auth.People())
 
-	person, _ := h.store.Doc().PersonByID(502225909)
+	person, _ := h.store.Doc().PersonByID(100000001)
 
 	if person.Name != "Rob Chartier" || person.Username != "robchartier" {
 		t.Fatalf("the admin reads as %q @%q, want Rob Chartier @robchartier", person.Name, person.Username)
@@ -116,7 +116,7 @@ func TestARefusedGetChatIsLoggedOnceAndNotRetried(t *testing.T) {
 	h := newHarness(t)
 
 	auth := NewAuthorizer(h.store, h.logs.logf)
-	if err := auth.Seed(502225909); err != nil {
+	if err := auth.Seed(100000001); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -130,11 +130,11 @@ func TestARefusedGetChatIsLoggedOnceAndNotRetried(t *testing.T) {
 		t.Fatalf("getChat was asked %v after a refusal, want one question", got)
 	}
 
-	if held := h.logs.count("would not say who person 502225909 is"); held != 1 {
+	if held := h.logs.count("would not say who person 100000001 is"); held != 1 {
 		t.Fatalf("the refusal was logged %d times, want 1: %v", held, h.logs.all())
 	}
 
-	person, _ := h.store.Doc().PersonByID(502225909)
+	person, _ := h.store.Doc().PersonByID(100000001)
 
 	if person.Name != "" {
 		t.Fatalf("a refusal invented a name: %q", person.Name)

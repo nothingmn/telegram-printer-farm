@@ -434,19 +434,19 @@ func TestGetChatAsksByNumericID(t *testing.T) {
 
 		sent, _ = io.ReadAll(r.Body)
 
-		_, _ = w.Write([]byte(`{"ok":true,"result":{"id":502225909,"type":"private",` +
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"id":100000001,"type":"private",` +
 			`"first_name":"Rob","last_name":"Chartier","username":"robchartier"}}`))
 	}))
 	defer server.Close()
 
 	client := telegram.New("1:token", telegram.Options{BaseURL: server.URL, Attempts: 1})
 
-	chat, err := client.GetChat(context.Background(), 502225909)
+	chat, err := client.GetChat(context.Background(), 100000001)
 	if err != nil {
 		t.Fatalf("getChat: %v", err)
 	}
 
-	if !strings.Contains(string(sent), `"chat_id":502225909`) {
+	if !strings.Contains(string(sent), `"chat_id":100000001`) {
 		t.Fatalf("the ask carried %s", sent)
 	}
 

@@ -49,7 +49,7 @@ func notificationRig(t *testing.T, capacity int) (*sinkSender, *notify.Notifier,
 	st, _ := withStore(t)
 
 	if err := st.Update(func(doc *store.Document) error {
-		return doc.AddChat(store.Chat{ID: 502225909, Title: "Robs Home", Kind: "private"})
+		return doc.AddChat(store.Chat{ID: 100000001, Title: "Robs Home", Kind: "private"})
 	}); err != nil {
 		t.Fatalf("bind the chat: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestAFinishedPrintIsDelivered(t *testing.T) {
 
 	held.Announce(events.Event{
 		Kind:          events.JobSettled,
-		DeviceID:      "07e893bb",
+		DeviceID:      "0ddba11c",
 		Name:          "Hermes MK4",
 		File:          "3xno11_FenceToppers_0.4n_0.2mm_PETG_MK4IS_17h55m.gcode",
 		Outcome:       events.OutcomeFinished,
@@ -124,7 +124,7 @@ func TestAFinishedPrintIsDelivered(t *testing.T) {
 		t.Fatalf("%d messages were delivered, want exactly 1", len(delivered))
 	}
 
-	if delivered[0].ChatID != 502225909 {
+	if delivered[0].ChatID != 100000001 {
 		t.Fatalf("the message went to chat %d, not the bound chat", delivered[0].ChatID)
 	}
 
@@ -146,7 +146,7 @@ func TestAFinishedPrintSurvivesAFullQueue(t *testing.T) {
 	// One repaint fills a queue of capacity one. The queue is not running yet, so
 	// the repaint stays queued, exactly as a backlog of them sits during a slow
 	// spell on a live instance.
-	if err := queue.Enqueue(502225909, func(context.Context) (telegram.Message, error) {
+	if err := queue.Enqueue(100000001, func(context.Context) (telegram.Message, error) {
 		return telegram.Message{}, nil
 	}); err != nil {
 		t.Fatalf("the repaint was not queued: %v", err)
@@ -154,7 +154,7 @@ func TestAFinishedPrintSurvivesAFullQueue(t *testing.T) {
 
 	held.Announce(events.Event{
 		Kind:     events.JobSettled,
-		DeviceID: "07e893bb",
+		DeviceID: "0ddba11c",
 		Name:     "Hermes MK4",
 		File:     "fence.gcode",
 		Outcome:  events.OutcomeFinished,
@@ -184,7 +184,7 @@ func TestAFailedPrintIsDeliveredAsFailed(t *testing.T) {
 
 	held.Announce(events.Event{
 		Kind:          events.JobSettled,
-		DeviceID:      "07e893bb",
+		DeviceID:      "0ddba11c",
 		Name:          "Hermes MK4",
 		File:          "fence.gcode",
 		Outcome:       events.OutcomeFailed,
