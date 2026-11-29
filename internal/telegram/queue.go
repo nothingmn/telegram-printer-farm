@@ -26,9 +26,11 @@ const (
 
 // The refusals a caller can meet when enqueueing.
 var (
-	// ErrQueueFull reports a full queue. The caller should let the message go:
-	// an announcement nobody could deliver in time is worth less than the
-	// printer read that is still running.
+	// ErrQueueFull reports a full queue. A board repaint is the thing this
+	// refuses: it is redrawn from the next reading, so losing one costs a second
+	// of staleness and nothing else. A notification is never refused — see
+	// enqueue — because it is the one message in this module that cannot be
+	// recomputed.
 	ErrQueueFull = errors.New("telegram: the send queue is full")
 
 	// ErrQueueClosed reports a queue whose run has ended.
@@ -105,6 +107,9 @@ type Queue struct {
 // queued is one job and the chat it is for.
 type queued struct {
 	chat int64
+	// keep marks a job that must not be dropped to make room: a notification.
+	// Everything else in this queue can be recomputed by the caller.
+	keep bool
 	do   Job
 }
 
@@ -139,14 +144,18 @@ func NewQueue(client Sender, options QueueOptions) *Queue {
 
 // Send posts one message into one chat. It answers as soon as the job is queued,
 // which is what keeps a printer read off a network call's clock.
+//
+// A send is kept: it is how a notification travels, and a notification cannot be
+// recomputed from the next reading the way a board repaint can. When the queue is
+// full, a queued repaint is dropped to make room for it.
 func (q *Queue) Send(chatID int64, text string, markup *InlineKeyboardMarkup) error {
-	return q.Enqueue(chatID, func(ctx context.Context) (Message, error) {
+	return q.enqueue(chatID, func(ctx context.Context) (Message, error) {
 		return q.client.SendMessage(ctx, SendMessageParams{
 			ChatID:      chatID,
 			Text:        text,
 			ReplyMarkup: markup,
 		})
-	})
+	}, true)
 }
 
 // Edit replaces the text of a message this bot sent.
@@ -164,7 +173,16 @@ func (q *Queue) Edit(chatID, messageID int64, text string, markup *InlineKeyboar
 // Enqueue adds one job. It never waits: a full queue is a refusal, and a closed
 // one is a refusal, because a caller that blocked here would be a caller holding
 // the watch.
+//
+// This is the refusable half of the queue. A job queued here is a board repaint,
+// and the board is a function of the reading it was built from: the next reading
+// draws it again. That is why it is this half that gives way when the queue fills.
 func (q *Queue) Enqueue(chatID int64, do Job) error {
+	return q.enqueue(chatID, do, false)
+}
+
+// enqueue is the whole queue's door. keep says whether this job may be dropped.
+func (q *Queue) enqueue(chatID int64, do Job, keep bool) error {
 	q.mu.Lock()
 
 	switch {
@@ -173,13 +191,21 @@ func (q *Queue) Enqueue(chatID int64, do Job) error {
 
 		return ErrQueueClosed
 	case len(q.jobs) >= q.capacity:
-		q.refused++
-		q.mu.Unlock()
+		if !keep {
+			q.refused++
+			q.mu.Unlock()
 
-		return ErrQueueFull
+			return ErrQueueFull
+		}
+
+		// The queue is full and this is a notification. A live install lost a
+		// print-finished message here: the board's repaints had filled the queue,
+		// and the one message that could not be recomputed was refused in favour
+		// of edits nobody would ever look at twice.
+		q.dropRepaintLocked()
 	}
 
-	q.jobs = append(q.jobs, queued{chat: chatID, do: do})
+	q.jobs = append(q.jobs, queued{chat: chatID, do: do, keep: keep})
 	q.mu.Unlock()
 
 	select {
@@ -188,6 +214,25 @@ func (q *Queue) Enqueue(chatID int64, do Job) error {
 	}
 
 	return nil
+}
+
+// dropRepaintLocked makes room by discarding the oldest job that may be dropped.
+//
+// It reports whether it found one. When every pending job is a notification the
+// queue grows by one instead: a few messages a day is a smaller cost than a lost
+// one, and notifications are the only jobs that reach this path.
+func (q *Queue) dropRepaintLocked() bool {
+	for index, held := range q.jobs {
+		if held.keep {
+			continue
+		}
+
+		q.jobs = append(q.jobs[:index], q.jobs[index+1:]...)
+
+		return true
+	}
+
+	return false
 }
 
 // Run sends queued jobs until ctx ends.

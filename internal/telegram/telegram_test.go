@@ -155,18 +155,22 @@ func TestOneChatDoesNotBlockAnother(t *testing.T) {
 	})
 }
 
-// TestAFullQueueRefuses is the bound: a caller that cannot enqueue learns, where an
-// unbounded queue is a memory leak with a plausible story.
-func TestAFullQueueRefuses(t *testing.T) {
+// TestAFullQueueRefusesAPaint is the bound, on the half of the queue that may be
+// bounded: a caller whose work can be recomputed learns that it was dropped, where
+// an unbounded queue is a memory leak with a plausible story. The other half — a
+// notification — is kept, which TestAFullQueueStillTakesANotification holds.
+func TestAFullQueueRefusesAPaint(t *testing.T) {
 	sender := &recorder{}
 	queue := telegram.NewQueue(sender, telegram.QueueOptions{Interval: time.Hour, Capacity: 1})
 
-	if err := queue.Send(1, "first", nil); err != nil {
-		t.Fatalf("the first message was not queued: %v", err)
+	paint := func(context.Context) (telegram.Message, error) { return telegram.Message{}, nil }
+
+	if err := queue.Enqueue(1, paint); err != nil {
+		t.Fatalf("the first repaint was not queued: %v", err)
 	}
 
-	if err := queue.Send(1, "second", nil); !errors.Is(err, telegram.ErrQueueFull) {
-		t.Fatalf("the message past the capacity answered %v, want ErrQueueFull", err)
+	if err := queue.Enqueue(1, paint); !errors.Is(err, telegram.ErrQueueFull) {
+		t.Fatalf("the repaint past the capacity answered %v, want ErrQueueFull", err)
 	}
 
 	if counts := queue.Counts(); counts.Refused != 1 {
@@ -347,6 +351,44 @@ func TestAnUnchangedEditIsNotAFailure(t *testing.T) {
 	if !telegram.IsNotModified(err) {
 		t.Fatalf("an unchanged edit was not recognised: %v", err)
 	}
+}
+
+// TestAFullQueueStillTakesANotification is the defect a live install found: a
+// print-finished message was refused with "the send queue is full" one second
+// after the print ended, because the board's repaints had filled it. A repaint is
+// recomputed from the next reading; a notification is not.
+func TestAFullQueueStillTakesANotification(t *testing.T) {
+	sent := &counter{}
+	queue := telegram.NewQueue(sent, telegram.QueueOptions{Capacity: 1, Logf: t.Logf})
+
+	paint := func(context.Context) (telegram.Message, error) { return telegram.Message{}, nil }
+
+	if err := queue.Enqueue(1, paint); err != nil {
+		t.Fatalf("the first repaint was refused: %v", err)
+	}
+
+	if err := queue.Enqueue(1, paint); !errors.Is(err, telegram.ErrQueueFull) {
+		t.Fatalf("a second repaint over the capacity answered %v, want ErrQueueFull", err)
+	}
+
+	if err := queue.Send(1, "Hermes MK4 finished", nil); err != nil {
+		t.Fatalf("a notification was refused by a full queue: %v", err)
+	}
+
+	if queue.Counts().Pending != 1 {
+		t.Fatalf("the queue holds %d jobs, want the notification alone", queue.Counts().Pending)
+	}
+}
+
+// counter is a sender that records nothing and answers success.
+type counter struct{}
+
+func (c *counter) SendMessage(_ context.Context, params telegram.SendMessageParams) (telegram.Message, error) {
+	return telegram.Message{MessageID: 1, Chat: telegram.Chat{ID: params.ChatID}}, nil
+}
+
+func (c *counter) EditMessageText(_ context.Context, params telegram.EditMessageTextParams) (telegram.Message, error) {
+	return telegram.Message{MessageID: params.MessageID, Chat: telegram.Chat{ID: params.ChatID}}, nil
 }
 
 // TestARedirectToAnotherHostIsRefused is R4 at the wire. The manifest tells the
