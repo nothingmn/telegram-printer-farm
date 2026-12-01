@@ -82,6 +82,9 @@ type Printers interface {
 // decision between two calls, which is a closure rather than a method.
 type Queue interface {
 	Enqueue(chatID int64, job telegram.Job) error
+	// EnqueueCoalesced queues a job a newer one may replace, which is what keeps a
+	// chat from accumulating repaints it will never send.
+	EnqueueCoalesced(chatID int64, key string, job telegram.Job) error
 }
 
 // Sender is the Telegram client as a handler sees it. *telegram.Client satisfies

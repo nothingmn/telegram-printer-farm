@@ -155,6 +155,67 @@ func TestOneChatDoesNotBlockAnother(t *testing.T) {
 	})
 }
 
+// TestAChatHoldsOnePendingRepaint is the flood, asserted. A board repaint is built
+// from the reading it runs against, so a newer one makes an older one worthless —
+// but a plain queue keeps both and sends the stale card first. On a live install that
+// filled the queue with 256 pending repaints and kept it saturated for two days.
+func TestAChatHoldsOnePendingRepaint(t *testing.T) {
+	sink := &counter{}
+	queue := telegram.NewQueue(sink, telegram.QueueOptions{Capacity: 64, Interval: time.Millisecond, Logf: t.Logf})
+
+	ran := 0
+
+	older := func(context.Context) (telegram.Message, error) { ran = 1; return telegram.Message{}, nil }
+	newer := func(context.Context) (telegram.Message, error) { ran = 2; return telegram.Message{}, nil }
+
+	if err := queue.EnqueueCoalesced(1, "board", older); err != nil {
+		t.Fatalf("the first repaint was refused: %v", err)
+	}
+
+	if err := queue.EnqueueCoalesced(1, "board", newer); err != nil {
+		t.Fatalf("the second repaint was refused: %v", err)
+	}
+
+	if pending := queue.Counts().Pending; pending != 1 {
+		t.Fatalf("the chat holds %d pending repaints, want 1", pending)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go queue.Run(ctx)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && ran == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if ran != 2 {
+		t.Fatalf("the repaint that ran was %d, want the newer one (2)", ran)
+	}
+}
+
+// TestTwoChatsKeepTheirOwnRepaint: coalescing is per chat and per key, so one chat
+// must not swallow another's board.
+func TestTwoChatsKeepTheirOwnRepaint(t *testing.T) {
+	sink := &counter{}
+	queue := telegram.NewQueue(sink, telegram.QueueOptions{Capacity: 64, Interval: time.Hour, Logf: t.Logf})
+
+	paint := func(context.Context) (telegram.Message, error) { return telegram.Message{}, nil }
+
+	if err := queue.EnqueueCoalesced(1, "board", paint); err != nil {
+		t.Fatalf("chat 1: %v", err)
+	}
+
+	if err := queue.EnqueueCoalesced(2, "board", paint); err != nil {
+		t.Fatalf("chat 2: %v", err)
+	}
+
+	if pending := queue.Counts().Pending; pending != 2 {
+		t.Fatalf("two chats hold %d pending repaints, want 2", pending)
+	}
+}
+
 // TestAFullQueueRefusesAPaint is the bound, on the half of the queue that may be
 // bounded: a caller whose work can be recomputed learns that it was dropped, where
 // an unbounded queue is a memory leak with a plausible story. The other half — a

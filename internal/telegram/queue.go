@@ -110,7 +110,10 @@ type queued struct {
 	// keep marks a job that must not be dropped to make room: a notification.
 	// Everything else in this queue can be recomputed by the caller.
 	keep bool
-	do   Job
+	// key names a job that a newer one may replace. A board repaint carries one,
+	// so a chat holds at most one pending repaint however fast readings arrive.
+	key string
+	do  Job
 }
 
 // NewQueue builds a queue over one sender.
@@ -155,7 +158,7 @@ func (q *Queue) Send(chatID int64, text string, markup *InlineKeyboardMarkup) er
 			Text:        text,
 			ReplyMarkup: markup,
 		})
-	}, true)
+	}, true, "")
 }
 
 // Edit replaces the text of a message this bot sent.
@@ -178,11 +181,47 @@ func (q *Queue) Edit(chatID, messageID int64, text string, markup *InlineKeyboar
 // and the board is a function of the reading it was built from: the next reading
 // draws it again. That is why it is this half that gives way when the queue fills.
 func (q *Queue) Enqueue(chatID int64, do Job) error {
-	return q.enqueue(chatID, do, false)
+	return q.enqueue(chatID, do, false, "")
+}
+
+// EnqueueCoalesced adds, or replaces, the one pending job for a chat and a key.
+//
+// A board repaint is a function of the reading it is built from, so a newer repaint
+// makes an older one worthless — but a queue keeps both, sends the stale card first
+// at a chat's one edit a second, and falls further behind the printer with every
+// reading. Measured on a live install over two days: 19,346 sends, 1,808 failures,
+// 3,356 repaints refused, and a queue that never drained. Latest wins instead, so a
+// chat holds one pending repaint and the board shows the newest reading there is.
+func (q *Queue) EnqueueCoalesced(chatID int64, key string, do Job) error {
+	q.mu.Lock()
+
+	if q.closed {
+		q.mu.Unlock()
+
+		return ErrQueueClosed
+	}
+
+	for index := range q.jobs {
+		if q.jobs[index].chat == chatID && q.jobs[index].key == key {
+			q.jobs[index].do = do
+			q.mu.Unlock()
+
+			select {
+			case q.wake <- struct{}{}:
+			default:
+			}
+
+			return nil
+		}
+	}
+
+	q.mu.Unlock()
+
+	return q.enqueue(chatID, do, false, key)
 }
 
 // enqueue is the whole queue's door. keep says whether this job may be dropped.
-func (q *Queue) enqueue(chatID int64, do Job, keep bool) error {
+func (q *Queue) enqueue(chatID int64, do Job, keep bool, key string) error {
 	q.mu.Lock()
 
 	switch {
@@ -205,7 +244,7 @@ func (q *Queue) enqueue(chatID int64, do Job, keep bool) error {
 		q.dropRepaintLocked()
 	}
 
-	q.jobs = append(q.jobs, queued{chat: chatID, do: do, keep: keep})
+	q.jobs = append(q.jobs, queued{chat: chatID, do: do, keep: keep, key: key})
 	q.mu.Unlock()
 
 	select {

@@ -224,6 +224,22 @@ func (n *Notifier) post(chatID int64, text string, markup *telegram.InlineKeyboa
 	n.mu.Lock()
 	n.sent++
 	n.mu.Unlock()
+
+	// One line per message, because a counter cannot answer the question an operator
+	// actually asks: which of these did I get? A notification is a transition and not
+	// a tick, so one line is the same rule the rest of this module logs by.
+	n.options.Logf("sent to chat %d: %s", chatID, clipText(text, 80))
+}
+
+// clipText shortens a message for a log line.
+func clipText(text string, most int) string {
+	runes := []rune(text)
+
+	if len(runes) <= most {
+		return text
+	}
+
+	return string(runes[:most]) + "…"
 }
 
 // first reports whether this printer has not asked for a person within the

@@ -28,6 +28,12 @@ type syncQueue struct {
 	jobs int
 }
 
+// EnqueueCoalesced runs the job at once, exactly as Enqueue does: this queue holds no
+// backlog to coalesce into, so a test sees the effect immediately.
+func (q *syncQueue) EnqueueCoalesced(chatID int64, _ string, job telegram.Job) error {
+	return q.Enqueue(chatID, job)
+}
+
 func (q *syncQueue) Enqueue(_ int64, job telegram.Job) error {
 	if q.err != nil {
 		return q.err

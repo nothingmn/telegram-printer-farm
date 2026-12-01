@@ -114,7 +114,7 @@ func fingerprint(page Page) string {
 // message the person deleted or one this bot may not edit, and the answer to both
 // is a fresh board rather than nothing.
 func (b *Board) Paint(chatID int64, build Builder) error {
-	return b.queue.Enqueue(chatID, func(ctx context.Context) (telegram.Message, error) {
+	return b.queue.EnqueueCoalesced(chatID, "board", func(ctx context.Context) (telegram.Message, error) {
 		page, err := build(ctx)
 		if err != nil {
 			if errors.Is(err, ErrNoPaint) {
