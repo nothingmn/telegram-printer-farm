@@ -5,8 +5,9 @@
 // The host's settings are a startup snapshot delivered once, and a save is a
 // restart. Everything that changes while the module runs — who may talk to the
 // bot, the join requests waiting on an admin, where each chat's one message
-// lives, the long poll's place, the bus cursor, the stop confirmations — is
-// this document's business, not the manifest's.
+// lives, the long poll's place, the bus cursor, the stop confirmations, the
+// notifications that have been written down and not yet delivered — is this
+// document's business, not the manifest's.
 //
 // # The rules this package keeps
 //
@@ -44,7 +45,7 @@ import (
 
 // Version is the schema version this release writes. Step it through the
 // upgrades table below; never jump it.
-const Version = 2
+const Version = 3
 
 // FileName is the document's name inside the granted directory.
 const FileName = "telegram-printer-farm.json"
@@ -72,6 +73,11 @@ const (
 	MaxConfirmations = 64
 	MaxAnnounced     = 256
 	MaxRemovals      = 64
+	// MaxOutbox caps what one document holds of messages that never left. A bot
+	// that cannot reach Telegram for a week must not grow a file without end,
+	// and the oldest of them is a message the resume window would drop at the
+	// next start anyway.
+	MaxOutbox = 256
 )
 
 // The refusals this package reports about the store itself, as opposed to what
@@ -303,6 +309,30 @@ type Updates struct {
 	Last int64 `json:"last_handled,omitempty"`
 }
 
+// Outbox is one notification this module wrote down and has not delivered.
+//
+// It exists because a queued notification is not a delivered one. The queue is
+// memory: a restart, a crash or a kill takes whatever was waiting in it, and the
+// announced ledger says the print was already told so nothing ever asks again.
+// This row is written before the message is handed to the queue and removed only
+// when the send returned nil, so a message Telegram refused is still here when
+// the process comes back.
+//
+// The id is a nonce, so the row that a send has finished is the row that send
+// started from and not another one that happens to say the same words.
+type Outbox struct {
+	ID     string `json:"id"`
+	ChatID int64  `json:"chat_id"`
+	Text   string `json:"text"`
+	// Kind is the event this came from — a print starting, a print ending, a
+	// printer that needs a person — and it is a record rather than something
+	// this module branches on. JobID is empty for anything that is not one
+	// print's transition, which includes the catch-up line.
+	Kind      string    `json:"kind,omitempty"`
+	JobID     string    `json:"job_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // Document is the whole of this module's own configuration.
 type Document struct {
 	// SchemaVersion is the version below. It is the one member read before
@@ -323,6 +353,11 @@ type Document struct {
 	Mutes         []Mute         `json:"mutes,omitempty"`
 	Announced     []Announced    `json:"announced,omitempty"`
 	Updates       Updates        `json:"updates,omitempty"`
+
+	// Outbox is every notification written down and not yet delivered. It is
+	// what makes a message that never left survive the process that queued it,
+	// and it is empty on a healthy module.
+	Outbox []Outbox `json:"outbox,omitempty"`
 
 	// Cursor is the bus's resume cursor. An empty one starts at the head of
 	// the stream, which is what a first start wants and an old one must not
@@ -952,6 +987,61 @@ func (d *Document) MarkAnnounced(entry Announced, at time.Time) {
 	}
 }
 
+// ---- what has not been said yet -------------------------------------------
+
+// AddOutbox records one notification that has been written down and not
+// delivered, dropping the oldest when the list is at its bound.
+//
+// Dropping the oldest is the right loss and not a silent one: it is the message
+// that has waited longest, so it is the one the resume window would throw away
+// at the next start. The bound exists because a bot that cannot reach Telegram
+// must not grow this file without end.
+func (d *Document) AddOutbox(entry Outbox) {
+	if len(d.Outbox) >= MaxOutbox {
+		d.Outbox = d.Outbox[1:]
+	}
+
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now().UTC()
+	}
+
+	d.Outbox = append(d.Outbox, entry)
+}
+
+// DropOutbox forgets one row, which is what a send that returned nil earns. It
+// reports whether the row was there: an id this document does not hold is a
+// message delivered by another process or already dropped as too old, and
+// neither one is an error.
+func (d *Document) DropOutbox(id string) bool {
+	kept := d.Outbox[:0]
+	found := false
+
+	for _, held := range d.Outbox {
+		if held.ID == id {
+			found = true
+
+			continue
+		}
+
+		kept = append(kept, held)
+	}
+
+	d.Outbox = kept
+
+	return found
+}
+
+// OutboxFor returns one row by id.
+func (d Document) OutboxFor(id string) (Outbox, bool) {
+	for _, held := range d.Outbox {
+		if held.ID == id {
+			return held, true
+		}
+	}
+
+	return Outbox{}, false
+}
+
 // ---- the document itself -------------------------------------------------
 
 // clone copies the document deeply enough that a caller cannot change the one
@@ -966,6 +1056,7 @@ func (d Document) clone() Document {
 	held.Alerts = append([]Alert(nil), d.Alerts...)
 	held.Mutes = append([]Mute(nil), d.Mutes...)
 	held.Announced = append([]Announced(nil), d.Announced...)
+	held.Outbox = append([]Outbox(nil), d.Outbox...)
 
 	held.Requests = make([]Request, len(d.Requests))
 	for index, request := range d.Requests {
@@ -1062,6 +1153,23 @@ var upgrades = map[int]upgrade{
 		}
 
 		return json.Marshal(next)
+	},
+	// Version 3 adds the outbox: the notifications written down and not yet
+	// delivered, so a restart replays them instead of losing them. The step
+	// writes the empty list and the new version and changes nothing else, so
+	// every member a version 2 document carries — people, chats, views, what was
+	// announced, the requests, the confirmations, the mutes, the volumes, the
+	// offsets, the cursor — passes through as it was written.
+	2: func(raw []byte) ([]byte, error) {
+		held, err := objectOf(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		held["schema_version"] = json.RawMessage("3")
+		held["outbox"] = json.RawMessage("[]")
+
+		return json.Marshal(held)
 	},
 }
 
@@ -1328,6 +1436,43 @@ func (s *Store) NoteAnnounced(deviceID, jobID, kind string) error {
 
 	return s.Update(func(doc *Document) error {
 		doc.MarkAnnounced(Announced{DeviceID: deviceID, JobID: jobID, Kind: kind}, at)
+
+		return nil
+	})
+}
+
+// KeepOutbox writes one undelivered notification down, and answers the id it was
+// given. An entry with no id is given a nonce here, which is the one piece of the
+// row that has to be unique for the removal to name the right row.
+func (s *Store) KeepOutbox(entry Outbox) (string, error) {
+	if entry.ID == "" {
+		id, err := Nonce()
+		if err != nil {
+			return "", err
+		}
+
+		entry.ID = id
+	}
+
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now().UTC()
+	}
+
+	if err := s.Update(func(doc *Document) error {
+		doc.AddOutbox(entry)
+
+		return nil
+	}); err != nil {
+		return "", err
+	}
+
+	return entry.ID, nil
+}
+
+// DropOutbox forgets one row, after its send returned nil.
+func (s *Store) DropOutbox(id string) error {
+	return s.Update(func(doc *Document) error {
+		doc.DropOutbox(id)
 
 		return nil
 	})

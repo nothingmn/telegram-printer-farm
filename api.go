@@ -614,12 +614,15 @@ func (a *app) storeStatus() map[string]any {
 // request has to be answered rather than crash on the component that is not there.
 func (a *app) notificationCounts() map[string]any {
 	if a.notifier == nil {
-		return map[string]any{"sent": 0, "skipped": 0}
+		return map[string]any{"sent": 0, "failed": 0, "skipped": 0}
 	}
 
 	sent, skipped := a.notifier.Counts()
 
-	return map[string]any{"sent": sent, "skipped": skipped}
+	// sent is what arrived; failed is what Telegram or the queue refused since this
+	// start, and every one of those is still written down, waiting for the next
+	// start to replay it.
+	return map[string]any{"sent": sent, "failed": a.notifier.Failed(), "skipped": skipped}
 }
 
 // telegramStatus is what the status answer says about the conversation.

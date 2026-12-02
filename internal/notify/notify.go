@@ -21,6 +21,15 @@
 // or departed: a printer switched off overnight is not an alert, and `departed`
 // is the issue reason that says exactly that.
 //
+// # Not a queue, and not a send
+//
+// A message this package hands over is written down first, in the module's own
+// store, and that row is removed only when the send itself answered nil. A queue
+// is memory: a restart, a kill or a crash takes whatever was waiting in it, and a
+// notification cannot be recomputed from the next reading the way a board can. So
+// a notification survives the process, and start-up replays the ones that are
+// still news.
+//
 // # Volume is per chat, and so is a mute
 //
 // A chat chooses everything, errors only or nothing, and may mute one printer
@@ -55,10 +64,43 @@ const (
 // minutes, not sixty times.
 const AttentionRepeat = 10 * time.Minute
 
-// Poster is where a notification goes. *telegram.Queue's Send satisfies it
+// Poster is where a notification goes. *telegram.Queue's send satisfies it
 // through the adapter in main, so this package holds no queue.
+//
+// Send answers as soon as the message is accepted for sending — a queue's
+// enqueue, not the network call — and receipt, when it is not nil, is called
+// once with what the send itself answered. That split is the whole point: a
+// poster that answered nil has promised nothing but a place in a queue, and the
+// only thing that may say a message arrived is the receipt.
 type Poster interface {
-	Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup) error
+	Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, receipt func(error)) error
+}
+
+// Outstanding is one notification written down and not yet delivered.
+type Outstanding struct {
+	// ID is the row's name in the outbox: a nonce, so the send that finishes
+	// removes the row the send that started made.
+	ID        string
+	ChatID    int64
+	Text      string
+	Kind      string
+	JobID     string
+	CreatedAt time.Time
+}
+
+// Outbox is where a notification is kept between being written and being
+// delivered, so a restart is not a silence.
+//
+// It is about delivery and never about dedupe: the announced ledger in the store
+// stops an event being announced twice, and this only remembers a message that
+// has not arrived anywhere yet.
+type Outbox interface {
+	// Keep writes one down and answers the id it was given.
+	Keep(entry Outstanding) (string, error)
+	// Done removes one, after its send returned nil.
+	Done(id string) error
+	// Waiting is every row, oldest first.
+	Waiting() []Outstanding
 }
 
 // Options is how a notifier is built.
@@ -73,9 +115,13 @@ type Options struct {
 	Muted func(chatID int64, deviceID string) bool
 	// Code is the short stable id a printer's buttons carry.
 	Code func(deviceID string) string
+	// Outbox is where a message is written down before it is queued, so one
+	// Telegram has not taken survives the process. Nil is a module with no
+	// store: it sends and forgets, which is all such an install can do.
+	Outbox Outbox
 	// Now is the clock. Nil takes time.Now.
 	Now func() time.Time
-	// Logf takes one line per message that could not be queued.
+	// Logf takes one line per message: queued, delivered, or neither.
 	Logf func(format string, args ...any)
 }
 
@@ -83,12 +129,15 @@ type Options struct {
 type Notifier struct {
 	options Options
 	poster  Poster
+	outbox  Outbox
 
 	mu           sync.Mutex
 	attention    map[string]time.Time
 	sent         int
 	skipped      int
+	failed       int
 	warnedNoChat bool
+	warnedOutbox bool
 }
 
 // New builds a notifier over a poster.
@@ -117,7 +166,7 @@ func New(options Options, poster Poster) *Notifier {
 		options.Code = func(string) string { return "" }
 	}
 
-	return &Notifier{options: options, poster: poster, attention: map[string]time.Time{}}
+	return &Notifier{options: options, poster: poster, outbox: options.Outbox, attention: map[string]time.Time{}}
 }
 
 // Announce hands one event to every chat that wants it.
@@ -160,7 +209,7 @@ func (n *Notifier) CatchUp(from, to time.Time, jobs []deviceapi.Job) {
 			continue
 		}
 
-		n.post(chat, text, nil)
+		n.post(chat, text, nil, KindCatchUp, "")
 	}
 }
 
@@ -186,7 +235,7 @@ func (n *Notifier) each(held events.Event, least string, text string) {
 			continue
 		}
 
-		n.post(chat, text, buttons(n.options.Code(held.DeviceID)))
+		n.post(chat, text, buttons(n.options.Code(held.DeviceID)), held.Kind, held.JobID)
 	}
 }
 
@@ -209,26 +258,152 @@ func (n *Notifier) warnNoChat() {
 	n.options.Logf("nothing could be announced: no chat is registered as a place this bot speaks. Send /start in the chat that should be told")
 }
 
-// post queues one message.
-func (n *Notifier) post(chatID int64, text string, markup *telegram.InlineKeyboardMarkup) {
+// post writes one notification down and hands it over.
+//
+// The order is the point. The row is written before the message is offered to the
+// queue, because a queue is memory: between the two there is a moment where the
+// only copy of the message is in this process, and a kill in that moment loses it
+// for ever. A store that cannot be written does not swallow the notification — an
+// install with no data directory still has to work — so the failure is one line
+// and the send goes ahead.
+func (n *Notifier) post(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, kind events.Kind, jobID string) {
 	if n.poster == nil {
 		return
 	}
 
-	if err := n.poster.Send(chatID, text, markup); err != nil {
+	id := ""
+
+	if n.outbox != nil {
+		kept, err := n.outbox.Keep(Outstanding{
+			ChatID:    chatID,
+			Text:      text,
+			Kind:      string(kind),
+			JobID:     jobID,
+			CreatedAt: n.options.Now().UTC(),
+		})
+		if err != nil {
+			n.warnOutbox(err)
+		} else {
+			id = kept
+		}
+	}
+
+	n.hand(chatID, text, markup, id)
+}
+
+// hand offers one message to the poster, with the receipt that writes it off.
+func (n *Notifier) hand(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, id string) {
+	err := n.poster.Send(chatID, text, markup, func(err error) { n.settled(id, chatID, text, err) })
+	if err != nil {
+		// The row stays: it is still undelivered, and the next start asks again.
 		n.options.Logf("a notification to chat %d was not queued: %v", chatID, err)
 
 		return
+	}
+
+	// Queued, and nothing more. A message that is in a queue is not in a chat, and
+	// saying it had been sent is what hid a lost print for two hours on 2026-12-02.
+	n.options.Logf("queued for chat %d: %s", chatID, clipText(text, 80))
+}
+
+// settled is the receipt: what the send itself answered, once it had been tried.
+//
+// It is called on the queue's goroutine, after the attempt, and it is the only
+// place in this module that may say a message arrived.
+func (n *Notifier) settled(id string, chatID int64, text string, err error) {
+	if err != nil {
+		n.mu.Lock()
+		n.failed++
+		n.mu.Unlock()
+
+		// The row stays, which is the whole of the durability: a 429 for the next
+		// three hours is a message that waits three hours or a restart, and it is
+		// not a message that is gone.
+		n.options.Logf("could not deliver to chat %d: %s (%v)", chatID, clipText(text, 80), err)
+
+		return
+	}
+
+	if id != "" && n.outbox != nil {
+		if err := n.outbox.Done(id); err != nil {
+			n.options.Logf("chat %d has the message, but the record of it could not be cleared: %v", chatID, err)
+		}
 	}
 
 	n.mu.Lock()
 	n.sent++
 	n.mu.Unlock()
 
-	// One line per message, because a counter cannot answer the question an operator
-	// actually asks: which of these did I get? A notification is a transition and not
-	// a tick, so one line is the same rule the rest of this module logs by.
-	n.options.Logf("sent to chat %d: %s", chatID, clipText(text, 80))
+	n.options.Logf("delivered to chat %d: %s", chatID, clipText(text, 80))
+}
+
+// warnOutbox says once that a notification could not be written down, and the
+// message goes anyway. Once, because a broken directory fails every message and
+// one line per print is a log nobody reads.
+func (n *Notifier) warnOutbox(err error) {
+	n.mu.Lock()
+	warned := n.warnedOutbox
+	n.warnedOutbox = true
+	n.mu.Unlock()
+
+	if warned {
+		return
+	}
+
+	n.options.Logf("a notification could not be written down before it was sent, so a restart will lose it: %v", err)
+}
+
+// ResumeWindow is how old an undelivered notification may be and still be news.
+//
+// Six hours is longer than a rate limit (Telegram's longest measured here was
+// three) and shorter than a night: a print that finished at 15:15 is worth saying
+// at 21:00, and a print that finished at 15:15 is not worth saying at breakfast.
+const ResumeWindow = 6 * time.Hour
+
+// KindCatchUp is what the outbox records for the one line a lost cursor earns.
+const KindCatchUp events.Kind = "catch_up"
+
+// Resume enqueues every notification this module wrote down and never delivered,
+// and answers how many went back in the queue and how many were too old.
+//
+// It runs once, at start-up, after the store is open and before anything else is
+// announced. A replayed message carries no buttons: the message is the record,
+// and a button is drawn against the screen and the print it was drawn against,
+// which a restart cannot promise. The queue's own cooldown still holds — a bot
+// Telegram asked to wait waits, and the replayed message waits with everything
+// else.
+//
+// A kill in the instant between the send returning and the row being removed
+// replays one message twice. That is the deliberate half of the trade: a
+// duplicate is a message somebody reads twice, and a lost print is one they never
+// read at all.
+func (n *Notifier) Resume() (replayed, dropped int) {
+	if n.outbox == nil || n.poster == nil {
+		return 0, 0
+	}
+
+	now := n.options.Now()
+
+	for _, held := range n.outbox.Waiting() {
+		if now.Sub(held.CreatedAt) > ResumeWindow {
+			dropped++
+
+			if err := n.outbox.Done(held.ID); err != nil {
+				n.options.Logf("an old notification to chat %d could not be dropped: %v", held.ChatID, err)
+			}
+
+			continue
+		}
+
+		n.hand(held.ChatID, held.Text, nil, held.ID)
+		replayed++
+	}
+
+	if dropped > 0 {
+		n.options.Logf("%d notification(s) were too old to be news and were dropped", dropped)
+	}
+
+	return replayed, dropped
 }
 
 // clipText shortens a message for a log line.
@@ -260,11 +435,24 @@ func (n *Notifier) first(held events.Event) bool {
 }
 
 // Counts is what the status route answers about this notifier.
+//
+// sent is what arrived: a message whose receipt said nil, which is the only event
+// that counts. A message the queue took and Telegram refused is in failed, and it
+// is still in the outbox waiting to be replayed.
 func (n *Notifier) Counts() (sent, skipped int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	return n.sent, n.skipped
+}
+
+// Failed is how many sends Telegram or the queue refused since this start. Each of
+// them is still written down.
+func (n *Notifier) Failed() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.failed
 }
 
 // admits reports whether a chat's volume hears one message.

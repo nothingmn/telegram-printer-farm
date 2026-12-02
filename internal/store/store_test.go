@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -322,5 +323,171 @@ func TestTheVolumeIsClosed(t *testing.T) {
 
 	if got := doc.Volume(5); got != store.VolumeOff {
 		t.Fatalf("the volume reads %q, want %q", got, store.VolumeOff)
+	}
+}
+
+// TestAVersionTwoDocumentIsUpgraded is the step this release adds. A version 2
+// document is one a live 0.2.1 install holds: people, chats, the board each chat
+// carries, what was already announced, the requests at the door, the stop
+// confirmations, the mutes, the volumes, the offsets and the cursor. Every one of
+// them has to arrive on the other side of the upgrade, and the outbox is the only
+// thing that is new and empty.
+func TestAVersionTwoDocumentIsUpgraded(t *testing.T) {
+	raw := []byte(`{
+	  "schema_version": 2,
+	  "seeded": true,
+	  "chats": [{"id": -1001234, "title": "the garage", "kind": "group", "added_at": "2026-11-27T10:00:00Z"}],
+	  "people": [
+	    {"id": 42, "name": "Robin", "username": "robin", "role": "admin", "added_at": "2026-11-27T10:00:00Z"},
+	    {"id": 43, "name": "Sam", "role": "member", "added_by": 42, "added_at": "2026-11-28T09:00:00Z"}
+	  ],
+	  "removals": [{"person_id": 44, "removed_by": 42, "at": "2026-11-29T09:00:00Z"}],
+	  "requests": [{"id": 45, "name": "Alex", "username": "alex", "chat_id": 45, "requested_at": "2026-11-30T09:00:00Z"}],
+	  "views": [{"chat_id": -1001234, "message_id": 987, "screen": "card", "device": "0ddba11c", "edited_at": "2026-12-01T09:00:00Z"}],
+	  "confirmations": [{"nonce": "abcd1234", "chat_id": -1001234, "user_id": 42, "device_id": "0ddba11c", "job_id": "j-1", "verb": "stop", "issued_at": "2026-12-02T09:00:00Z"}],
+	  "alerts": [{"chat_id": -1001234, "volume": "errors"}],
+	  "mutes": [{"chat_id": -1001234, "device_id": "0ddba11c", "at": "2026-12-01T09:00:00Z"}],
+	  "announced": [{"device_id": "0ddba11c", "job_id": "j-1", "kind": "job.settled", "at": "2026-12-02T15:15:44Z"}],
+	  "updates": {"next_offset": 501, "last_handled": 500},
+	  "cursor": "cursor-7",
+	  "seen": "2026-12-02T15:00:00Z"
+	}`)
+
+	doc, err := store.Decode(raw)
+	if err != nil {
+		t.Fatalf("a version 2 document was refused: %v", err)
+	}
+
+	if doc.SchemaVersion != store.Version {
+		t.Fatalf("the upgrade left schema version %d, want %d", doc.SchemaVersion, store.Version)
+	}
+
+	if len(doc.Outbox) != 0 {
+		t.Fatalf("the upgrade wrote %d outbox rows into a document that had none", len(doc.Outbox))
+	}
+
+	if !doc.ChatAllowed(-1001234) || !doc.IsAdmin(42) || !doc.Allowed(43) || doc.IsAdmin(43) {
+		t.Fatalf("the people and chats came through as %+v and %+v", doc.Chats, doc.People)
+	}
+
+	view, ok := doc.ViewFor(-1001234)
+	if !ok || view.MessageID != 987 || view.Screen != store.ScreenCard || view.Device != "0ddba11c" {
+		t.Fatalf("the chat's screen came through as %+v", view)
+	}
+
+	if !doc.WasAnnounced("0ddba11c", "j-1", "job.settled") {
+		t.Fatal("what had already been announced was lost, so a restart would announce it again")
+	}
+
+	if waiting := doc.PendingRequests(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)); len(waiting) != 1 {
+		t.Fatalf("%d requests came through the upgrade, want 1", len(waiting))
+	}
+
+	if _, ok := doc.ConfirmationByNonce("abcd1234"); !ok {
+		t.Fatal("the stop confirmation was lost")
+	}
+
+	if got := doc.Volume(-1001234); got != store.VolumeErrors {
+		t.Fatalf("the volume came through as %q", got)
+	}
+
+	if !doc.Muted(-1001234, "0ddba11c") {
+		t.Fatal("the mute was lost")
+	}
+
+	if len(doc.Removals) != 1 || doc.Removals[0].PersonID != 44 {
+		t.Fatalf("the removals came through as %+v", doc.Removals)
+	}
+
+	if doc.Updates.Next != 501 || doc.Updates.Last != 500 {
+		t.Fatalf("the offsets came through as %+v", doc.Updates)
+	}
+
+	if doc.Cursor != "cursor-7" {
+		t.Fatalf("the cursor came through as %q", doc.Cursor)
+	}
+
+	if doc.Seen == nil || !doc.Seen.Equal(time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)) {
+		t.Fatalf("the reconciled moment came through as %v", doc.Seen)
+	}
+}
+
+// TestAnUndeliveredNotificationSurvivesAReopen is the whole point of the outbox: the
+// row is in the file before the message is queued, and the next process reads it
+// back rather than the process that wrote it.
+func TestAnUndeliveredNotificationSurvivesAReopen(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	at := time.Date(2026, 12, 2, 15, 15, 46, 0, time.UTC)
+
+	id, err := first.KeepOutbox(store.Outbox{
+		ChatID:    502225909,
+		Text:      "✔ Hermes MK4 finished · fence.gcode",
+		Kind:      "job.settled",
+		JobID:     "job-7",
+		CreatedAt: at,
+	})
+	if err != nil {
+		t.Fatalf("keep the notification: %v", err)
+	}
+
+	if id == "" {
+		t.Fatal("the row was given no id")
+	}
+
+	second, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+
+	held := second.Doc().Outbox
+
+	if len(held) != 1 {
+		t.Fatalf("%d rows survived the reopen, want 1", len(held))
+	}
+
+	if held[0].ID != id || held[0].ChatID != 502225909 || held[0].JobID != "job-7" ||
+		held[0].Kind != "job.settled" || !held[0].CreatedAt.Equal(at) {
+		t.Fatalf("the row reads %+v after the reopen", held[0])
+	}
+
+	// The send succeeded, in the process that came back, and only that row goes.
+	if err := second.DropOutbox(id); err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+
+	if left := second.Doc().Outbox; len(left) != 0 {
+		t.Fatalf("%d rows are left after the delivery, want none", len(left))
+	}
+}
+
+// TestTheOutboxIsCapped holds the bound: a bot that cannot reach Telegram for a
+// week drops the oldest message rather than growing the file without end.
+func TestTheOutboxIsCapped(t *testing.T) {
+	doc := store.Document{SchemaVersion: store.Version}
+
+	last := ""
+
+	for index := 0; index < store.MaxOutbox+5; index++ {
+		last = fmt.Sprintf("row-%d", index)
+
+		doc.AddOutbox(store.Outbox{ID: last, ChatID: int64(index)})
+	}
+
+	if len(doc.Outbox) != store.MaxOutbox {
+		t.Fatalf("the outbox holds %d rows, want %d", len(doc.Outbox), store.MaxOutbox)
+	}
+
+	if _, ok := doc.OutboxFor(last); !ok {
+		t.Fatal("the newest row was dropped instead of the oldest")
+	}
+
+	if doc.Outbox[0].ID != "row-5" {
+		t.Fatalf("the oldest row kept reads %q, want the sixth written", doc.Outbox[0].ID)
 	}
 }

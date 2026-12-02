@@ -7,6 +7,33 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.2 - 2026-12-02
+
+### Changed
+
+- The module's own store is now schema version 3; it holds the notifications that have
+  not been delivered yet. The upgrade happens by itself the first time 0.2.2 starts: the
+  allowlist, the chats, the board each chat holds, the pending join requests, the stop
+  confirmations, the alert volumes, the mutes and the offsets all come through unchanged.
+  An older release refuses a version 3 document instead of reading it wrongly, so a
+  downgrade is a refusal and not a lost allowlist.
+- `GET /status` counts `notifications.failed` beside `sent` and `skipped`: how many
+  messages Telegram or the queue refused since this start, every one of which is still
+  written down and waiting.
+
+### Fixed
+
+- A notification that Telegram has not accepted survives a restart. A print that ends
+  while the bot is rate-limited, or while the module is being restarted, is written down
+  in the module's store before it is queued, and the next start sends it again. Anything
+  up to six hours old is replayed; older messages are dropped with one line in the log
+  saying how many. Before this a message that never left was lost for ever, because the
+  store already recorded that print as announced.
+- The log says what actually happened. `queued for chat …` means the message is waiting,
+  `delivered to chat …` means Telegram has taken it, and `could not deliver to chat …`
+  carries the reason it has not. On 2026-12-02 a finished print was logged as sent at
+  15:15 and never arrived, because the queue answering was reported as the send.
+
 ## 0.2.1 - 2026-12-02
 
 ### Changed

@@ -155,12 +155,30 @@ func NewQueue(client Sender, options QueueOptions) *Queue {
 // recomputed from the next reading the way a board repaint can. When the queue is
 // full, a queued repaint is dropped to make room for it.
 func (q *Queue) Send(chatID int64, text string, markup *InlineKeyboardMarkup) error {
+	return q.SendThen(chatID, text, markup, nil)
+}
+
+// SendThen posts one message and calls receipt with what the send itself answered,
+// on this queue's goroutine, after the attempt.
+//
+// It is how a caller that has written the message down learns it can stop holding
+// it: the enqueue answers nil for a place in a queue, and only the receipt can say
+// the message arrived. A receipt is not called when the job never ran — a cancel
+// or a shutdown takes the queue with it — so a caller that keeps the message until
+// the receipt fires loses nothing.
+func (q *Queue) SendThen(chatID int64, text string, markup *InlineKeyboardMarkup, receipt func(error)) error {
 	return q.enqueue(chatID, func(ctx context.Context) (Message, error) {
-		return q.client.SendMessage(ctx, SendMessageParams{
+		message, err := q.client.SendMessage(ctx, SendMessageParams{
 			ChatID:      chatID,
 			Text:        text,
 			ReplyMarkup: markup,
 		})
+
+		if receipt != nil {
+			receipt(err)
+		}
+
+		return message, err
 	}, true, "")
 }
 

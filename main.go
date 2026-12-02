@@ -35,11 +35,11 @@
 // # The store
 //
 // The allowlist, the join requests waiting on an admin, each chat's one message,
-// the getUpdates offset, the bus cursor and the stop confirmations live in this
-// module's own store, in the directory the operator's data grant names — not in the
-// settings, because they change while the module runs and a settings save restarts
-// it. Every route that changes the store writes it or refuses; see api.go and
-// internal/store.
+// the getUpdates offset, the bus cursor, the stop confirmations and the
+// notifications that have not been delivered live in this module's own store, in
+// the directory the operator's data grant names — not in the settings, because
+// they change while the module runs and a settings save restarts it. Every route
+// that changes the store writes it or refuses; see api.go and internal/store.
 //
 // # Errors
 //
@@ -83,7 +83,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.2.1")
+	release = extension.Version("0.2.2")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -413,12 +413,22 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 	}
 
 	if next.queue != nil {
+		// A notification is written down in the store before it is queued, so one
+		// Telegram never took is still here at the next start rather than lost
+		// with the process. A module with no data directory has nowhere to write
+		// one and says so once, then sends anyway.
+		var outbox notify.Outbox
+		if next.store != nil {
+			outbox = storeOutbox{next.store}
+		}
+
 		next.notifier = notify.New(notify.Options{
 			FarmName: sent.FarmName,
 			Chats:    next.auth.FarmChats,
 			Volume:   next.volume,
 			Muted:    next.muted,
 			Code:     bot.Code,
+			Outbox:   outbox,
 			Logf:     logf,
 		}, queuePoster{next.queue})
 	}
@@ -499,6 +509,14 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 
 			next.runner.Run(ctx)
 		}()
+	}
+
+	// Every notification this module wrote down and never delivered goes back in
+	// the queue now, before the first reading is announced: the queue is running,
+	// so it is a message that waits rather than a message that is kept. One older
+	// than the resume window is a print nobody is still wondering about.
+	if next.notifier != nil {
+		next.notifier.Resume()
 	}
 
 	// An install that talked to this bot before a private chat could be bound holds
@@ -753,12 +771,51 @@ func (a *app) muted(chatID int64, deviceID string) bool {
 func runningApp() *app { return running.Load() }
 
 // queuePoster is the queue as internal/notify sees it: one call that hands a line
-// over and does not wait.
+// over and does not wait, and a receipt called when the send itself has been tried.
 type queuePoster struct{ queue *telegram.Queue }
 
-// Send enqueues one notification.
-func (p queuePoster) Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup) error {
-	return p.queue.Send(chatID, text, markup)
+// Send enqueues one notification and reports what the send answered.
+func (p queuePoster) Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, receipt func(error)) error {
+	return p.queue.SendThen(chatID, text, markup, receipt)
+}
+
+// storeOutbox is the store as internal/notify writes an undelivered message
+// through, so a notification outlives the process that queued it.
+type storeOutbox struct{ store *store.Store }
+
+// Keep writes one notification down, before it is queued.
+func (o storeOutbox) Keep(entry notify.Outstanding) (string, error) {
+	return o.store.KeepOutbox(store.Outbox{
+		ID:        entry.ID,
+		ChatID:    entry.ChatID,
+		Text:      entry.Text,
+		Kind:      entry.Kind,
+		JobID:     entry.JobID,
+		CreatedAt: entry.CreatedAt,
+	})
+}
+
+// Done forgets one, after the send returned nil.
+func (o storeOutbox) Done(id string) error { return o.store.DropOutbox(id) }
+
+// Waiting is every notification written down and not delivered, oldest first.
+func (o storeOutbox) Waiting() []notify.Outstanding {
+	held := o.store.Doc().Outbox
+
+	out := make([]notify.Outstanding, 0, len(held))
+
+	for _, entry := range held {
+		out = append(out, notify.Outstanding{
+			ID:        entry.ID,
+			ChatID:    entry.ChatID,
+			Text:      entry.Text,
+			Kind:      entry.Kind,
+			JobID:     entry.JobID,
+			CreatedAt: entry.CreatedAt,
+		})
+	}
+
+	return out
 }
 
 // cursorOf is the store as internal/events reads the stream's place through, and
