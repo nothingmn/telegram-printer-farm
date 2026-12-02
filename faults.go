@@ -63,11 +63,12 @@ var (
 		fault.ShowDetail,
 	))
 
-	// Denied is a caller the host says may not make this change, or one whose
-	// question the host could not answer. Both are refusals: a question with no
-	// answer is never a pass.
+	// Denied is a caller the host says may not do this — write this module's record,
+	// or read the allowlist and the chats that record holds — or one whose question
+	// the host could not answer. Both are refusals: a question with no answer is
+	// never a pass.
 	Denied = fault.Register(faultDomain, "DENIED", http.StatusForbidden, fault.Document(
-		"That person may not change this module's chats",
+		"That person may not use this module that way",
 		"Ask an owner or a manager of this server, which is who configure_resource names.",
 		fault.RetryNever,
 		fault.ShowDetail,

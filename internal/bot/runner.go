@@ -323,10 +323,12 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 	chat := r.chatOf(message.Chat.ID, message.MessageID, user, args)
 	chat.Person = person
 
-	// Any chat the bot is addressed in becomes a chat it speaks in, so that a
-	// notification has somewhere to go. Binding is idempotent: a chat that is
-	// already recorded is one write the store declines.
-	r.bindChat(message.Chat)
+	// An admin decides where this bot speaks: a chat is an audience for every
+	// notification, and a member's private chat is not the farm's noticeboard. So the
+	// binding is the admin's act, not any allowed person's.
+	if person.IsAdmin() {
+		r.bindChat(message.Chat)
+	}
 
 	command, known := r.registry.Lookup(name)
 	if !known {
@@ -370,10 +372,12 @@ func (r *Runner) askToJoin(message *telegram.Message, user telegram.User) {
 
 // bindChat records a chat the bot was spoken to in as one it speaks in.
 //
-// It runs for any allowed person who addresses the bot — a command or a button
-// press — and for any kind of chat: private, group or supergroup. A chat is an
-// audience, not a permission; who may command the bot is the allowlist of people,
-// and nothing here touches it.
+// Its caller decides who may bind, and that is an admin: a chat is an audience for
+// every notification, so where this bot speaks is a decision about the farm and not
+// a thing any allowed person's private chat becomes. A press binds too, for the same
+// reason a command does and under the same rule. A chat is an audience, not a
+// permission; who may command the bot is the allowlist of people, and nothing here
+// touches it.
 //
 // This used to run only on /start and only in a group, and a live install showed
 // what that cost: a farmer who only ever talked to the bot privately registered no

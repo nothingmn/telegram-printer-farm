@@ -106,3 +106,37 @@ card withholds the verbs until `control.go` reads the grant.
 - **A live principal test** — the two-principal fixture (2 visible, 1 invisible) has not been built:
   this instance holds one printer, so `/status` filtering is proved by the code path and its unit
   tests, not by two real grants.
+
+## 0.2.1 — the four findings, and what holds each one
+
+0.2.0 was rejected on four points. This section supersedes the rows above that the four touched:
+`GET /people` and `GET /chats` no longer pass on access, and the `sends:` line was rewritten
+again. Everything else above still stands as written for 0.2.0.
+
+Each row names the finding as it was put, what changed, and the test that fails if the change is
+undone. Those tests were checked by mutation: the change was reverted in a copy of the tree and
+the named test was run against it, and it failed every time —
+
+```
+MUTATION api: TestAViewerReadsNoAllowlist failed as it should
+MUTATION bind: TestOnlyAnAdminBindsAChat failed as it should
+MUTATION user: TestAPauseConfirmationIsOnePersonsDecision failed as it should
+MUTATION door: TestTheDoorDoesNotNameTheAdminToTheRequester failed as it should
+MUTATION verb: TestAConfirmationForAVerbThisBotDoesNotSendIsRefused failed as it should
+MUTATION err: TestARecordReadFailureKeepsTheHostsWordsOutOfTheChat failed as it should
+```
+
+| # | Finding | What changed | Test that holds it |
+|---|---|---|---|
+| 1 | A viewer could read the allowlist: `GET /status`, `/people` and `/chats` asked nothing about the caller. | All three go through a new `permitted()` / `mayConfigure()` pair in `api.go`, which asks the host `configure_resource` about `sink`, the same question the writes already asked. A caller it refuses gets `DENIED` (403) and nothing in the body. `openapi.json` declares the 403 on each read and no longer claims `view_resource`. | `TestAViewerReadsNoAllowlist` (`main_test.go`): a denying `accessapi` client, the three routes refused with `DENIED`, no `people`/`chats`/`printers` in any answer, the question asked about the caller, and the store file byte-identical afterwards. |
+| 2 | The bot named an administrator in the chat of somebody who was not admitted, and quoted host error text in user-facing messages. | `door.unreachableAdmin` says "an administrator has to send me any message in a private chat once" and names nobody; the admin and the cause are in the log line above it. `adminName` is deleted with its last caller. `: "+err.Error()` is gone from every user-facing sentence in the bot package — the record, print, command and confirmation failures now say what happened and nothing more. | `TestTheDoorDoesNotNameTheAdminToTheRequester` (new `internal/bot/door_test.go`): a Telegram client that refuses the admin's DM, a requester chat that reads the instruction and no name or handle, an admin chat that was never reached, and a log that still names admin 2. `TestARecordReadFailureKeepsTheHostsWordsOutOfTheChat` for the error text. |
+| 3 | `[Pause]` and `[Resume]` moved a machine on one tap, while `[Stop]` asked. | `Chat.AskPause` / `AskResume` call the shared `Chat.ask()`, which mints the nonce and sends nothing; `ConfirmVerb` (formerly `ConfirmStop`) sends whatever verb the nonce carries, refuses one whose `UserID` is not the caller's, and accepts only pause, resume and stop (`confirmable()`). `ConfirmPage` draws the right question and the right two keys per verb. The one-tap path (`Chat.act`) is deleted rather than left unused. | `TestPauseAsksBeforeItActs`, `TestAPauseConfirmationIsOnePersonsDecision`, `TestAConfirmationForAVerbThisBotDoesNotSendIsRefused`, and the existing stop tests, whose two-tap read counts were raised by one. |
+| 4 | Any allowed person's command made their chat an audience, so a member's private chat could become the farm's noticeboard. | `runner.handle` binds only when `person.IsAdmin()`, and `callbacks.pressed` binds only when `doc.IsAdmin(press.From.ID)`. The `Queue` interface keeps `EnqueueCoalesced` from the repaint fix, so a chat's repeated repaints still collapse to one. | `TestOnlyAnAdminBindsAChat` (`runner_test.go`): a member's and an admin's `/fleet` in one run, the admin's chat bound, the member's not, and the member's command still answered. `TestAPressBindsTheChat` covers the press half for an admin. |
+
+### The egress line
+
+`sends:` grew from 267 to 298 characters (the ceiling is 300) to name what the module actually
+puts on the wire beyond what 0.2.0 declared: printer ids beside their names, the machine's own
+refusal wording beside its dialog, the job outcome, the printed duration, the filament used, and
+the pending requesters as well as the admitted people. `python3 manifest-ceilings.py module.yaml`
+answers `manifest prose within its ceilings`, and the release build runs it on the export.

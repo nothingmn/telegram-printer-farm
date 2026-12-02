@@ -374,19 +374,30 @@ func jobFile(snapshot printer.Snapshot) string {
 	return ""
 }
 
-// ---- the stop confirmation -----------------------------------------------
+// ---- the confirmation -----------------------------------------------------
 
-// StopPage is the in-place confirmation a destructive action earns.
+// ConfirmPage is the in-place confirmation every verb on a card earns.
 //
-// It states the cost in the operator's own units — how far the print has got,
-// how long is left, what is loaded — because "are you sure?" is a speed bump and
-// not a confirmation. The confirm key carries a nonce that dies in sixty
-// seconds: callback_data lives for ever in a chat's history, and a Stop button
-// from Tuesday is pressable on Friday.
-func StopPage(snapshot printer.Snapshot, device deviceapi.Device, nonce string) Page {
-	lines := []string{
-		"Stop the print on " + nameOf(snapshot) + "?",
-		"",
+// Pause and resume are reversible and stop is not, so the two say different things
+// about the cost — but all three ask the same question, in the operator's own
+// units: how far the print has got, how long is left, what is loaded, because "are
+// you sure?" is a speed bump and not a confirmation. The confirm key carries a
+// nonce that dies in sixty seconds: callback_data lives for ever in a chat's
+// history, and a Stop button from Tuesday is pressable on Friday.
+func ConfirmPage(snapshot printer.Snapshot, device deviceapi.Device, nonce, verb string) Page {
+	lines := []string{"", ""}
+
+	yes, no := "Stop it", "Keep printing"
+
+	switch verb {
+	case VerbPause:
+		lines[0] = "Pause the print on " + nameOf(snapshot) + "?"
+		yes, no = "Pause it", "Keep printing"
+	case VerbResume:
+		lines[0] = "Resume the print on " + nameOf(snapshot) + "?"
+		yes, no = "Resume it", "Leave it paused"
+	default:
+		lines[0] = "Stop the print on " + nameOf(snapshot) + "?"
 	}
 
 	parts := make([]string, 0, 3)
@@ -411,16 +422,23 @@ func StopPage(snapshot printer.Snapshot, device deviceapi.Device, nonce string) 
 		lines = append(lines, strings.Join(parts, " · "))
 	}
 
-	lines = append(lines, "Stopping cannot be undone: the part on the bed is lost and the "+
-		"material already laid down with it.")
+	switch verb {
+	case VerbPause:
+		lines = append(lines, "The nozzle stays hot and the part stays on the bed. Resuming picks it up again.")
+	case VerbResume:
+		lines = append(lines, "The print carries on from where it stopped.")
+	default:
+		lines = append(lines, "Stopping cannot be undone: the part on the bed is lost and the "+
+			"material already laid down with it.")
+	}
 
 	return Page{
 		Screen: store.ScreenStop,
 		Text:   trim(strings.Join(lines, "\n")),
 		Keys: keyboard(
 			[]telegram.InlineKeyboardButton{
-				btn("Stop it", "sy:"+nonce),
-				btn("Keep printing", "sn"),
+				btn(yes, "sy:"+nonce),
+				btn(no, "sn"),
 			},
 			[]telegram.InlineKeyboardButton{back("fl", "‹ Farm")},
 		),

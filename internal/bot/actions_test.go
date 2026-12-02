@@ -16,18 +16,136 @@ var (
 	resumeCaps = []string{VerbResume, VerbStop}
 )
 
-// TestPauseIsSentOnlyWhenThePrinterAcceptsIt is the first tap: the guard says yes,
-// the verb is sent, and the card is repainted with what happened.
+// anyText reports whether one phrase landed anywhere in what a chat has been shown.
+//
+// A confirmation is one message and the answer to pressing it is an edit of that
+// message, so a sentence a person reads is a sentence in the chat rather than a
+// sentence at one index.
+func anyText(texts []string, phrase string) bool {
+	for _, text := range texts {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// pendingNonce answers the nonce the newest confirmation carries, which is what a
+// confirm button is pressed with.
+func pendingNonce(t *testing.T, h *harness) string {
+	t.Helper()
+
+	held := h.store.Doc().Confirmations
+	if len(held) == 0 {
+		t.Fatalf("no confirmation was minted")
+	}
+
+	return held[len(held)-1].Nonce
+}
+
+// TestPauseAsksBeforeItActs is the review finding: pause and resume used to move a
+// machine on one tap. In a group that is one person's finger changing what everybody
+// is watching.
+func TestPauseAsksBeforeItActs(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 0 {
+		t.Fatalf("asking to pause sent %v", sent)
+	}
+
+	held := h.store.Doc().Confirmations
+	if len(held) != 1 || held[0].Verb != VerbPause {
+		t.Fatalf("the confirmation reads %+v", held)
+	}
+
+	if held[0].UserID != h.chat.User.ID {
+		t.Fatalf("the confirmation is bound to user %d, not the person who asked (%d)",
+			held[0].UserID, h.chat.User.ID)
+	}
+}
+
+// TestAConfirmationIsOnePersonsDecision: the button is visible to the whole group, so
+// the press is answered against who asked and not against who tapped it.
+func TestAConfirmationIsOnePersonsDecision(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+	h.farm.jobs["abc"] = jobsWith("job-1")
+
+	if err := h.chat.AskStop(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	nonce := pendingNonce(t, h)
+	h.chat.User.ID++
+
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 0 {
+		t.Fatalf("somebody else's confirmation sent %v", sent)
+	}
+
+	if texts := h.sender.texts(); !anyText(texts, "asked for by somebody else") {
+		t.Fatalf("the chat reads %v", texts)
+	}
+}
+
+// TestAPauseConfirmationIsOnePersonsDecision is the same rule on the verb that only
+// just started asking: the shared press answers against who asked, whichever verb
+// the nonce was minted for.
+func TestAPauseConfirmationIsOnePersonsDecision(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	nonce := pendingNonce(t, h)
+	h.chat.User.ID++
+
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 0 {
+		t.Fatalf("somebody else's pause confirmation sent %v", sent)
+	}
+
+	if texts := h.sender.texts(); !anyText(texts, "asked for by somebody else") {
+		t.Fatalf("the chat reads %v", texts)
+	}
+}
+
+// TestPauseIsSentOnlyWhenThePrinterAcceptsIt is the whole of a pause: the ask draws
+// a confirmation and sends nothing, the press sends the verb, and the card is
+// repainted with what happened.
 func TestPauseIsSentOnlyWhenThePrinterAcceptsIt(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
 
-	// The printer takes the pause and says so on its next read, which is what
-	// makes the sentence the chat reads a confirmed one.
-	h.acknowledges("abc", 1, "PAUSED", resumeCaps...)
+	// The ask is read one, the press is read two, and the printer takes the pause
+	// on read three — which is what makes the sentence the chat reads a confirmed
+	// one rather than a hopeful one.
+	h.acknowledges("abc", 2, "PAUSED", resumeCaps...)
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 0 {
+		t.Fatalf("asking to pause sent %v", sent)
+	}
+
+	if err := h.chat.ConfirmVerb(pendingNonce(t, h)); err != nil {
+		t.Fatalf("confirm: %v", err)
 	}
 
 	sent := h.farm.sent()
@@ -36,7 +154,7 @@ func TestPauseIsSentOnlyWhenThePrinterAcceptsIt(t *testing.T) {
 		t.Fatalf("the printer was sent %v, want one pause", sent)
 	}
 
-	if texts := h.sender.texts(); len(texts) == 0 || !strings.Contains(texts[0], "Pause sent.") {
+	if texts := h.sender.texts(); !anyText(texts, "Pause sent.") {
 		t.Fatalf("the chat reads %v", texts)
 	}
 }
@@ -48,16 +166,22 @@ func TestPauseIsRefusedInAStateThatDoesNotAcceptIt(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "IDLE", pauseCaps...)
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
 	}
 
 	if sent := h.farm.sent(); len(sent) != 0 {
 		t.Fatalf("an idle printer was sent %v", sent)
 	}
 
-	if texts := h.sender.texts(); len(texts) == 0 || !strings.Contains(texts[0], "Nothing was sent") {
+	if texts := h.sender.texts(); !anyText(texts, "There is nothing to pause") {
 		t.Fatalf("the chat reads %v", texts)
+	}
+
+	// Nothing was minted either: a state that refuses the verb never reaches the
+	// confirmation, so there is no button to press.
+	if held := h.store.Doc().Confirmations; len(held) != 0 {
+		t.Fatalf("a refused pause minted %d confirmations", len(held))
 	}
 }
 
@@ -67,8 +191,8 @@ func TestAVerbThePrinterDoesNotDeclareIsRefused(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", VerbStop)
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
 	}
 
 	if sent := h.farm.sent(); len(sent) != 0 {
@@ -88,12 +212,74 @@ func TestARefusalFromThePrinterIsShown(t *testing.T) {
 
 	h.farm.commandResult = deviceapiResult(false, "not in this state")
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+	if err := h.chat.ConfirmVerb(pendingNonce(t, h)); err != nil {
+		t.Fatalf("confirm: %v", err)
 	}
 
-	if texts := h.sender.texts(); len(texts) == 0 || !strings.Contains(texts[0], "not in this state") {
+	if texts := h.sender.texts(); !anyText(texts, "not in this state") {
 		t.Fatalf("the chat reads %v", texts)
+	}
+}
+
+// TestARecordReadFailureKeepsTheHostsWordsOutOfTheChat is the other half of the
+// review's finding: a host error is the operator's to read in the log, and a chat is
+// not the place for a transport fault's own sentence.
+func TestARecordReadFailureKeepsTheHostsWordsOutOfTheChat(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	// A record the farm cannot answer, which is what a session that has gone away
+	// looks like to this package.
+	delete(h.farm.records, "abc")
+
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	texts := h.sender.texts()
+	if !anyText(texts, "The printer's record could not be read") {
+		t.Fatalf("the chat reads %v", texts)
+	}
+
+	for _, leaked := range []string{"context canceled", "canceled"} {
+		if anyText(texts, leaked) {
+			t.Fatalf("the host's own words reached the chat (%s): %v", leaked, texts)
+		}
+	}
+}
+
+// TestAConfirmationForAVerbThisBotDoesNotSendIsRefused is the whitelist: a nonce the
+// module minted can only ever carry a verb the card offers, so one carrying anything
+// else is a press this release does not honour.
+func TestAConfirmationForAVerbThisBotDoesNotSendIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	nonce := h.confirm(store.Confirmation{
+		ChatID:   h.chat.ChatID,
+		UserID:   h.chat.User.ID,
+		DeviceID: "abc",
+		Verb:     "core.command.firmware_update",
+		IssuedAt: h.now,
+	})
+
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	if sent := h.farm.sent(); len(sent) != 0 {
+		t.Fatalf("a verb this bot never sends was sent: %v", sent)
+	}
+
+	if texts := h.sender.texts(); !anyText(texts, "not for a command this bot sends") {
+		t.Fatalf("the chat reads %v", texts)
+	}
+
+	if _, known := h.store.Doc().ConfirmationByNonce(nonce); known {
+		t.Fatal("the nonce survived a press this release refuses")
 	}
 }
 
@@ -152,7 +338,7 @@ func TestAnExpiredConfirmationIsRefused(t *testing.T) {
 		IssuedAt: h.now.Add(-2 * store.ConfirmationTTL),
 	})
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 
@@ -181,7 +367,7 @@ func TestAConfirmationForAnotherPrintIsRefused(t *testing.T) {
 		IssuedAt: h.now,
 	})
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 
@@ -210,7 +396,7 @@ func TestAConfirmationMintedForAnotherChatIsRefused(t *testing.T) {
 		IssuedAt: h.now,
 	})
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 
@@ -230,7 +416,7 @@ func TestAnUnknownNonceIsRefused(t *testing.T) {
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
 	h.farm.jobs["abc"] = jobsWith("job-1")
 
-	if err := h.chat.ConfirmStop("nosuchno"); err != nil {
+	if err := h.chat.ConfirmVerb("nosuchno"); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 
@@ -259,7 +445,7 @@ func TestAConfirmedStopIsSentOnceAndTheNonceDies(t *testing.T) {
 		IssuedAt: h.now,
 	})
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 
@@ -273,7 +459,7 @@ func TestAConfirmedStopIsSentOnceAndTheNonceDies(t *testing.T) {
 		t.Fatal("the nonce survived the stop it confirmed")
 	}
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("the second press: %v", err)
 	}
 
@@ -302,7 +488,7 @@ func TestAStopIsRecheckedAgainstLiveState(t *testing.T) {
 	// The print ended between the confirmation and the press.
 	h.farm.records["abc"] = deviceRecord("abc", "FINISHED", pauseCaps...)
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 
@@ -310,7 +496,9 @@ func TestAStopIsRecheckedAgainstLiveState(t *testing.T) {
 		t.Fatalf("a finished printer was sent %v", sent)
 	}
 
-	if texts := h.sender.texts(); len(texts) == 0 || !strings.Contains(texts[0], "Nothing was sent") {
+	// The sentence is the press's, and it names the verb that was refused: this is a
+	// stop, and the printer no longer accepts a stop.
+	if texts := h.sender.texts(); !anyText(texts, "Nothing was sent") || !anyText(texts, "stop_print") {
 		t.Fatalf("the chat reads %v", texts)
 	}
 }
@@ -323,13 +511,17 @@ func TestTheCardFlipsAsSoonAsThePrinterAcknowledges(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
 
-	// The printer catches up one read after the verb: the first read is the one
-	// the verb is judged against, the second still says PRINTING, and the third
-	// says PAUSED.
-	h.acknowledges("abc", 2, "PAUSED", resumeCaps...)
+	// The printer catches up two reads after the verb: the ask is read one, the
+	// press is read two and still says PRINTING — so the verb is judged against a
+	// printer that is printing — and the read after the verb says PAUSED.
+	h.acknowledges("abc", 3, "PAUSED", resumeCaps...)
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	if err := h.chat.ConfirmVerb(pendingNonce(t, h)); err != nil {
+		t.Fatalf("confirm: %v", err)
 	}
 
 	if sent := h.farm.sent(); len(sent) != 1 {
@@ -364,8 +556,12 @@ func TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone(t *testing.T) {
 
 	started := time.Now()
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	if err := h.chat.ConfirmVerb(pendingNonce(t, h)); err != nil {
+		t.Fatalf("confirm: %v", err)
 	}
 
 	// The wait is bounded and short: four reads a third of a second apart, well
@@ -409,7 +605,7 @@ func TestAStopThatIsNotAcknowledgedSaysSoToo(t *testing.T) {
 		IssuedAt: h.now,
 	})
 
-	if err := h.chat.ConfirmStop(nonce); err != nil {
+	if err := h.chat.ConfirmVerb(nonce); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 

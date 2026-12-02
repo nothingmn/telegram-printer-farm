@@ -99,10 +99,11 @@ func (r *Runner) pressed(ctx context.Context, press *telegram.CallbackQuery) {
 		return
 	}
 
-	// A press is a chat talking to the bot as surely as a message is, so it binds
-	// the chat too: a farmer who only ever taps buttons has still told the bot where
-	// to reach him.
-	r.bindChat(press.Message.Chat)
+	// A press binds the chat too, for the same reason a message does — and only for
+	// an admin, for the same reason.
+	if chat.Doc().IsAdmin(press.From.ID) {
+		r.bindChat(press.Message.Chat)
+	}
 
 	verb, argument := splitCallback(press.Data)
 
@@ -150,13 +151,13 @@ func (r *Runner) route(ctx context.Context, chat *Chat, verb, argument string) (
 	case cbCard:
 		return "Here it is.", r.done(chat, func() error { return card(chat, argument) })
 	case cbPause:
-		return "Pause sent.", r.done(chat, func() error { return chat.Pause(argument) })
+		return "Read it before you press.", r.done(chat, func() error { return chat.AskPause(argument) })
 	case cbResume:
-		return "Resume sent.", r.done(chat, func() error { return chat.Resume(argument) })
+		return "Read it before you press.", r.done(chat, func() error { return chat.AskResume(argument) })
 	case cbStop:
 		return "Read it before you press.", r.done(chat, func() error { return chat.AskStop(argument) })
 	case cbStopYes:
-		return "Stopping.", r.done(chat, func() error { return chat.ConfirmStop(argument) })
+		return "Doing it.", r.done(chat, func() error { return chat.ConfirmVerb(argument) })
 	case cbStopNo:
 		return "Nothing sent.", r.done(chat, func() error { return refresh(chat) })
 	case cbMute:

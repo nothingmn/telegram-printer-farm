@@ -15,7 +15,7 @@ kind: sink
 # A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
 # reports at handshake as an exact string, so a prerelease suffix here installs
 # and then never starts. A beta is a GitHub pre-release, not a version here.
-version: 0.2.0
+version: 0.2.1
 license: MIT
 title: Telegram printer farm
 summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, and a print starting and ending — and pauses, resumes or stops a print once an administrator grants this module control of that printer.
@@ -104,4 +104,4 @@ egress:
     ports: [443]
     from: process
     why: Polls for commands and button presses, and sends the farm board and notifications. Outbound only; the module serves no webhook and listens on no port of its own.
-    sends: Printer names, state words, job progress, time left, file name, material, nozzle and bed temperatures and targets, z height, any dialog the machine is waiting on, and the ids, names and usernames of people the operator admitted. The token travels in the request path.
+    sends: Printer names and ids, state words, progress, time left, file name, material, temperatures and targets, z height, the machine's dialog and refusal words, job outcome, printed duration, filament used, and the ids, names and usernames of people admitted and waiting. The token is in the request path.

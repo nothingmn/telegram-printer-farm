@@ -7,6 +7,31 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.1 - 2026-12-02
+
+### Changed
+
+- `[Pause]` and `[Resume]` ask first, in place: the card offers `[Pause it]` / `[Keep
+  printing]`, or `[Resume it]` / `[Leave it paused]`, and nothing moves until one of them
+  is pressed. The confirmation is good for sixty seconds and for the print it was drawn
+  against, and it is the decision of the person who asked: a press from anybody else in
+  the group is refused and sends nothing.
+- `GET /status`, `GET /people` and `GET /chats` answer only a caller the server says may
+  configure this module. An allowlist of Telegram ids, names and usernames is who has
+  been let into a farm and who is waiting at the door, so it is guarded like the writes
+  that change it: anybody else is refused with `DENIED` and reads nothing.
+- A chat becomes one this bot speaks in only when an admin types a command in it or
+  presses one of its buttons. A member's command is answered as before, and no longer
+  makes their own chat an audience for every notification.
+- The line a person waiting to be let in reads, when no administrator can be reached
+  privately, names no administrator. Which one it was, and the reason, is in the log.
+
+### Fixed
+
+- A message this bot puts in a chat no longer carries the server's or the host's own
+  error text. `The printer's record could not be read, so nothing was sent.` is what a
+  person reads; the fault itself is in the log.
+
 ## 0.2.0 - 2026-11-28
 
 ### Added

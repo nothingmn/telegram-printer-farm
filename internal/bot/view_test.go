@@ -130,7 +130,7 @@ func TestEveryButtonCarriesAShortIDAndNeverAName(t *testing.T) {
 		MenuPage("Garage farm"),
 		FleetPage("Garage farm", []printer.Snapshot{long}, time.Now()),
 		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}),
-		StopPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), "abcdefgh"),
+		ConfirmPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), "abcdefgh", VerbStop),
 		JobsPage(nil, time.Now()),
 		AlertsPage("Garage farm", []printer.Snapshot{waiting}, store.VolumeAll, nil),
 		PeoplePage(doc.PendingRequests(time.Now()), doc.PeopleList()),
@@ -268,10 +268,45 @@ func TestThePeopleScreenShowsTheDoorAndTheList(t *testing.T) {
 	}
 }
 
+// TestTheConfirmationAsksForTheVerbItWasDrawnFor: the question, the two keys and the
+// sentence about the cost are the verb's own, because a pause that asked "stop?" and a
+// resume that offered "Keep printing" would be a confirmation about something else.
+func TestTheConfirmationAsksForTheVerbItWasDrawnFor(t *testing.T) {
+	cases := []struct {
+		verb     string
+		question string
+		yes      string
+		no       string
+		cost     string
+	}{
+		{VerbPause, "Pause the print on Hermes MK4?", "Pause it", "Keep printing", "Resuming picks it up again."},
+		{VerbResume, "Resume the print on Hermes MK4?", "Resume it", "Leave it paused", "carries on from where it stopped"},
+		{VerbStop, "Stop the print on Hermes MK4?", "Stop it", "Keep printing", "cannot be undone"},
+	}
+
+	for _, held := range cases {
+		page := ConfirmPage(snapshotOf("abc", "PRINTING", true), deviceRecord("abc", "PRINTING"), "abcdefgh", held.verb)
+
+		if !strings.Contains(page.Text, held.question) {
+			t.Fatalf("%s asks %q", held.verb, page.Text)
+		}
+
+		if !strings.Contains(page.Text, held.cost) {
+			t.Fatalf("%s does not say what it costs: %q", held.verb, page.Text)
+		}
+
+		got := labels(page.Keys)
+
+		if !contains(got, held.yes) || !contains(got, held.no) {
+			t.Fatalf("%s offers %v, want %q and %q", held.verb, got, held.yes, held.no)
+		}
+	}
+}
+
 // TestTheConfirmationNamesTheCostInTheOperatorsUnits is decision 8: "are you sure?"
 // is a speed bump, and the cost is what a person needs.
 func TestTheConfirmationNamesTheCostInTheOperatorsUnits(t *testing.T) {
-	page := StopPage(snapshotOf("abc", "PRINTING", true), deviceRecord("abc", "PRINTING", VerbStop), "abcdefgh")
+	page := ConfirmPage(snapshotOf("abc", "PRINTING", true), deviceRecord("abc", "PRINTING", VerbStop), "abcdefgh", VerbStop)
 
 	for _, want := range []string{"Stop the print on Hermes MK4?", "47% done", "1h 12m left", "PETG loaded", "cannot be undone"} {
 		if !strings.Contains(page.Text, want) {

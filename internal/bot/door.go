@@ -32,7 +32,8 @@ import (
 // has never messaged the bot, with a 403. So an admin who has never sent the bot
 // anything cannot be reached privately, and the approval prompt has nobody to go
 // to. That case is said out loud — one line in the chat where the stranger asked,
-// naming the admin and what they have to do — and the rest goes to the log. It is
+// saying what an administrator has to do, and naming none of them — and the rest
+// goes to the log, which is where the operator reads which admin it was. It is
 // also why the README tells the operator to DM the bot once before expecting an
 // approval prompt.
 type Door struct {
@@ -196,9 +197,13 @@ func (d *Door) unreachableAdmin(admin store.Person, request store.Request, cause
 		return
 	}
 
-	line := fmt.Sprintf("%s wants in (%d), but I cannot message the admin %s privately: they have to send me any message in a private chat once, and then I can ask them.",
+	// This line lands in the requester's chat, and a requester is by definition not
+	// admitted: nothing about the people who run the farm is theirs to read. So it
+	// names no administrator — not a name, not a handle, not an id. Which admin could
+	// not be reached is in the log, where the operator reads it.
+	line := fmt.Sprintf("%s wants in (%d), but I cannot reach an administrator privately yet: an administrator has to send me any message in a private chat once, and then I can ask them.",
 		displayName(telegram.User{ID: request.ID, FirstName: request.Name, Username: request.Username}),
-		request.ID, adminName(admin))
+		request.ID)
 
 	err := d.queue.Enqueue(where, func(ctx context.Context) (telegram.Message, error) {
 		return d.client.SendMessage(ctx, telegram.SendMessageParams{ChatID: where, Text: line})
@@ -253,13 +258,4 @@ func displayName(person telegram.User) string {
 	}
 
 	return fmt.Sprintf("%d", person.ID)
-}
-
-// adminName is what a line in a chat calls an admin.
-func adminName(admin store.Person) string {
-	if name := strings.TrimSpace(admin.Name); name != "" {
-		return name
-	}
-
-	return fmt.Sprintf("%d", admin.ID)
 }

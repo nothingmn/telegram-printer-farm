@@ -199,8 +199,12 @@ func TestAccessDeniedDropsTheKeptAnswerAndWithholdsTheButtons(t *testing.T) {
 	host.grant(false)
 	h.farm.commandErr = errors.New(accessDenied)
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+
+	if err := h.chat.ConfirmVerb(pendingNonce(t, h)); err != nil {
+		t.Fatalf("confirm: %v", err)
 	}
 
 	if asked := len(host.questions()); asked != 2 {
@@ -239,8 +243,8 @@ func TestAPressAfterTheGrantIsTakenBackSendsNothing(t *testing.T) {
 	host.grant(false)
 	h.clock.advance(ControlTTL + time.Second)
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
 	}
 
 	if sent := h.farm.sent(); len(sent) != 0 {
@@ -353,8 +357,8 @@ func TestAPressOnAPrinterThatHasLeftTheFarmSendsNothing(t *testing.T) {
 
 	h.farm.snapshots = h.farm.snapshots[1:]
 
-	if err := h.chat.Pause(Code("abc")); err != nil {
-		t.Fatalf("pause: %v", err)
+	if err := h.chat.AskPause(Code("abc")); err != nil {
+		t.Fatalf("ask: %v", err)
 	}
 
 	if sent := h.farm.sent(); len(sent) != 0 {

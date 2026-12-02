@@ -105,9 +105,7 @@ func routes() http.Handler {
 // read. A person who may see nothing gets an empty list, which is an answer.
 func statusRoute(w http.ResponseWriter, r *http.Request) {
 	principal := routesapi.PrincipalOf(r)
-	if principal == "" {
-		refuse(w, r, NoPrincipal.New("this route answers a signed-in person and the request named none"))
-
+	if !permitted(w, r, "read this module's people, chats and counters") {
 		return
 	}
 
@@ -160,9 +158,7 @@ func statusRoute(w http.ResponseWriter, r *http.Request) {
 
 // peopleRoute lists who may talk to the bot.
 func peopleRoute(w http.ResponseWriter, r *http.Request) {
-	if routesapi.PrincipalOf(r) == "" {
-		refuse(w, r, NoPrincipal.New("this route answers a signed-in person and the request named none"))
-
+	if !permitted(w, r, "read who may use this bot") {
 		return
 	}
 
@@ -244,9 +240,7 @@ func removePersonRoute(w http.ResponseWriter, r *http.Request) {
 
 // chatsRoute lists the chats the bot speaks in.
 func chatsRoute(w http.ResponseWriter, r *http.Request) {
-	if routesapi.PrincipalOf(r) == "" {
-		refuse(w, r, NoPrincipal.New("this route answers a signed-in person and the request named none"))
-
+	if !permitted(w, r, "read where this bot speaks") {
 		return
 	}
 
@@ -405,22 +399,38 @@ var (
 // answering is not permission, and a route that treated it as one would be a route
 // that a slow moment turns into an open door.
 func authorized(w http.ResponseWriter, r *http.Request) bool {
-	person := routesapi.PrincipalOf(r)
+	return mayConfigure(w, r, routesapi.PrincipalOf(r), "change this module", "so nothing was written")
+}
+
+// permitted asks whether the caller may read this module's own records: who may use
+// the bot, which chats it speaks in, and the allowlist that /status carries.
+//
+// These were reads that any signed-in viewer could make, and a review refused that.
+// An allowlist of Telegram ids, names and usernames is not printer telemetry: it says
+// who has been let into a farm and who is waiting at the door, and configuring the
+// module is the permission that already covers changing it. So reading it takes the
+// same question, asked for the same person.
+func permitted(w http.ResponseWriter, r *http.Request, what string) bool {
+	return mayConfigure(w, r, routesapi.PrincipalOf(r), what, "so nothing was read")
+}
+
+// mayConfigure is the one access question this module asks about a person.
+func mayConfigure(w http.ResponseWriter, r *http.Request, person, what, refusal string) bool {
 	if person == "" {
-		refuse(w, r, NoPrincipal.New("this route changes the module's own record and the request named no caller"))
+		refuse(w, r, NoPrincipal.New("this route asks to "+what+" and the request named no caller"))
 
 		return false
 	}
 
 	allowed, err := mayAsk(r.Context(), person)
 	if err != nil {
-		refuse(w, r, Denied.New("the host could not say whether that person may change this module: "+err.Error()))
+		refuse(w, r, Denied.New("the host could not say whether that person may "+what+": "+err.Error()))
 
 		return false
 	}
 
 	if !allowed {
-		refuse(w, r, Denied.New("the host answered that this person may not change this module, so nothing was written"))
+		refuse(w, r, Denied.New("the host answered that this person may not "+what+", "+refusal))
 
 		return false
 	}

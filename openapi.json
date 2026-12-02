@@ -2,15 +2,15 @@
   "openapi": "3.1.0",
   "info": {
     "title": "telegram-printer-farm",
-    "version": "0.2.0",
-    "description": "The routes telegram-printer-farm serves. Every path is relative to the mount the host assigns, and the host serves this document rebased under it at <mount>/openapi.json. Reads answer for the person the host authorized: printers that person may not see are absent from GET /status rather than present and empty. The module's real surface is Telegram: these routes are for the operator's own page and for a script that would rather paste a user id than press a button."
+    "version": "0.2.1",
+    "description": "The routes telegram-printer-farm serves. Every path is relative to the mount the host assigns, and the host serves this document rebased under it at <mount>/openapi.json. Every read asks the host whether the caller may configure this module, which is the permission that already guards changing it; printers a caller may not see are absent from GET /status rather than present and empty. The module's real surface is Telegram: these routes are for the operator's own page and for a script that would rather paste a user id than press a button."
   },
   "paths": {
     "/status": {
       "get": {
         "operationId": "read-status",
         "summary": "The farm and the bot, as this module holds them",
-        "description": "Every printer the caller may see, with its state, whether the reading is live, and the progress and time left only when it is; what the long poll is doing; how many transitions the watch has derived and how many durable events it has read; who is allowed and who is waiting; each chat's alert volume; and what the store holds. The printer list is filtered to the caller's own fleet, asked of the server with the caller's principal: a caller who may see nothing gets an empty list, and a server that cannot answer is a refusal.",
+        "description": "Every printer the caller may see, with its state, whether the reading is live, and the progress and time left only when it is; what the long poll is doing; how many transitions the watch has derived and how many durable events it has read; who is allowed and who is waiting; each chat's alert volume; and what the store holds. The printer list is filtered to the caller's own fleet, asked of the server with the caller's principal: a caller who may see nothing gets an empty list, and a server that cannot answer is a refusal. Reading it asks the host whether the caller may configure this module: the answer carries an allowlist, which is who was let into a farm rather than printer telemetry, and a caller the host refuses is answered 403.",
         "responses": {
           "200": {
             "description": "The module's answer.",
@@ -58,6 +58,7 @@
             }
           },
           "401": {"description": "The request named no caller."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."},
           "503": {"description": "The module is not configured yet, or the caller's printer list could not be read."}
         }
       }
@@ -66,7 +67,7 @@
       "get": {
         "operationId": "read-people",
         "summary": "Who may use this bot, and who is waiting",
-        "description": "The allowlist the module keeps in its own store, with each person's numeric id and role, and the join requests nobody has answered yet. The host takes view_resource on this module's instance before this is called.",
+        "description": "The allowlist the module keeps in its own store, with each person's numeric id and role, and the join requests nobody has answered yet. It is a manager's record and not printer telemetry: the host is asked whether the caller may configure this module, and a caller it refuses is answered 403 with nothing in the body.",
         "responses": {
           "200": {
             "description": "The allowlist and the door.",
@@ -84,7 +85,8 @@
               }
             }
           },
-          "401": {"description": "The request named no caller."}
+          "401": {"description": "The request named no caller."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."}
         }
       },
       "post": {
@@ -144,7 +146,7 @@
       "get": {
         "operationId": "read-chats",
         "summary": "The chats the bot speaks in",
-        "description": "The chats the module keeps in its own store: where the board lives and where notifications are sent. It is normally written by an admin saying /start in the group.",
+        "description": "The chats the module keeps in its own store: where the board lives and where notifications are sent. It is normally written by an admin saying /start in the group. Reading it asks the host whether the caller may configure this module, and a caller it refuses is answered 403.",
         "responses": {
           "200": {
             "description": "The chats.",
@@ -161,7 +163,8 @@
               }
             }
           },
-          "401": {"description": "The request named no caller."}
+          "401": {"description": "The request named no caller."},
+          "403": {"description": "The caller may not configure this module, or the question could not be answered."}
         }
       },
       "post": {

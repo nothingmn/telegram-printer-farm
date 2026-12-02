@@ -234,6 +234,37 @@ func TestAPressBindsTheChat(t *testing.T) {
 	})
 }
 
+// TestOnlyAnAdminBindsAChat is the review finding: a chat is an audience for every
+// notification, and any allowed person's command made theirs one — so a member's
+// private chat could become the place the farm's notices arrived. The binding is the
+// admin's act; a member's command still runs, it just does not decide where the bot
+// speaks.
+func TestOnlyAnAdminBindsAChat(t *testing.T) {
+	f := newFixture(t,
+		[]telegram.Update{commandUpdate(1, 5, "private", "/fleet")},
+		[]telegram.Update{commandUpdate(2, 2, "private", "/fleet")},
+	)
+	allow(t, f, 5, store.RoleMember)
+	allow(t, f, 2, store.RoleAdmin)
+
+	stop := f.run(t)
+	defer stop()
+
+	waitFor(t, "the admin's chat to become an audience", 3*time.Second, func() bool {
+		return isAudience(f, 102)
+	})
+
+	if isAudience(f, 105) {
+		t.Fatalf("a member's chat became one this bot speaks in: %v", f.store.Doc().FarmChats())
+	}
+
+	// The member's command was answered all the same: it is the binding that is the
+	// admin's, not the reading.
+	if texts := f.held.sender.textsTo(105); len(texts) == 0 {
+		t.Fatal("a member's /fleet was not answered at all")
+	}
+}
+
 // TestAGroupIsStillAnAudience holds the behaviour that already worked.
 func TestAGroupIsStillAnAudience(t *testing.T) {
 	f := newFixture(t, []telegram.Update{startUpdate(1, 5, "group")})

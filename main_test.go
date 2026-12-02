@@ -35,16 +35,42 @@ func (a *allow) Call(_ context.Context, method wirerpc.Method, _ any) (json.RawM
 	return json.RawMessage(`{"allowed":true}`), nil
 }
 
+// deny is the host answering no to every access question, which is a signed-in
+// viewer: somebody who may look at this server and not configure this module. It
+// keeps what it was asked, so a test can say the route asked about the caller.
+type deny struct{ asked []accessapi.CheckParams }
+
+func (d *deny) Call(_ context.Context, method wirerpc.Method, params any) (json.RawMessage, error) {
+	if method != accessapi.MethodCheck {
+		return nil, os.ErrInvalid
+	}
+
+	if check, ok := params.(accessapi.CheckParams); ok {
+		d.asked = append(d.asked, check)
+	}
+
+	return json.RawMessage(`{"allowed":false}`), nil
+}
+
 // call sends one request through the module's own mux, with the principal the host
 // would have resolved.
 func call(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	return callAs(t, method, path, "user:someone", body)
+}
+
+// callAs is call for one named caller. The host's answer about a person is kept for
+// thirty seconds, so a test about a viewer asks about somebody the other tests have
+// never asked about.
+func callAs(t *testing.T, method, path, principal, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	request, err := routesapi.Request{
 		Method:    method,
 		Path:      path,
 		Body:      []byte(body),
-		Principal: "user:someone",
+		Principal: principal,
 	}.HTTP(context.Background())
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
@@ -496,6 +522,86 @@ func TestAPathThisModuleDoesNotServeIsRefusedByCode(t *testing.T) {
 
 	if problem.Params["path"] != "/nothing-here" {
 		t.Fatalf("the refusal names the path %q, want /nothing-here", problem.Params["path"])
+	}
+}
+
+// TestAViewerReadsNoAllowlist is the review finding: GET /status, /people and
+// /chats were answered for any signed-in person. An allowlist of Telegram ids, names
+// and usernames is who has been let into a farm and who is waiting at the door — not
+// printer telemetry — and it is the same record configure_resource already guards. A
+// viewer is refused, and the refusal writes nothing.
+func TestAViewerReadsNoAllowlist(t *testing.T) {
+	st, path := withStore(t)
+
+	now := time.Now()
+
+	if err := st.Update(func(doc *store.Document) error {
+		if err := doc.AddChat(store.Chat{ID: -1001234, Title: "the garage"}); err != nil {
+			return err
+		}
+
+		return doc.AddPerson(store.Person{ID: 42, Name: "Dana", Role: store.RoleAdmin, AddedAt: now})
+	}); err != nil {
+		t.Fatalf("seed the document: %v", err)
+	}
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+
+	denier := &deny{}
+	accessClient = accessapi.NewClient(denier)
+
+	for _, route := range []string{"/status", "/people", "/chats"} {
+		recorder := callAs(t, http.MethodGet, route, "user:viewer", "")
+
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("GET %s answered %d for a viewer, want %d: %s",
+				route, recorder.Code, http.StatusForbidden, recorder.Body.String())
+		}
+
+		var problem struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+
+		if err := json.Unmarshal(recorder.Body.Bytes(), &problem); err != nil {
+			t.Fatalf("the refusal of %s is not JSON: %v", route, err)
+		}
+
+		if want := Denied.Code().String(); problem.Code != want {
+			t.Fatalf("the refusal of %s carries %q, want %q", route, problem.Code, want)
+		}
+
+		// What a viewer must not learn is in the answer, not only in the status: a
+		// 403 that carried the list would be a refusal in name.
+		for _, forbidden := range []string{`"people"`, `"chats"`, `"printers"`, "Dana", "-1001234"} {
+			if strings.Contains(recorder.Body.String(), forbidden) {
+				t.Fatalf("the refusal of %s carries %s: %s", route, forbidden, recorder.Body.String())
+			}
+		}
+	}
+
+	// The kept answer is what makes one question enough for three routes, so the test
+	// says what was asked rather than how often.
+	if len(denier.asked) == 0 {
+		t.Fatal("no route asked the host whether a viewer may configure this module")
+	}
+
+	for _, check := range denier.asked {
+		if check.Subject != "user:viewer" || check.Action != actionConfigureResource {
+			t.Fatalf("the route asked %+v, want configure_resource about the caller", check)
+		}
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+
+	if !bytes.Equal(before, after) {
+		t.Fatalf("a refused read wrote the document:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
 
