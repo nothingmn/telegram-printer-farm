@@ -3,7 +3,6 @@ package bot
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
@@ -41,7 +40,7 @@ func TestAPrintersChangeRepaintsTheMessageThatShowsIt(t *testing.T) {
 		t.Fatal("marking a printer edited a message: a mark must only mark")
 	}
 
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
 		t.Fatalf("one changed printer painted %d chats, want 1", painted)
@@ -62,10 +61,10 @@ func TestAPrintersChangeRepaintsTheMessageThatShowsIt(t *testing.T) {
 	}
 }
 
-// TestARepaintIsRateLimitedToOneASecondInAChat is the ceiling: a print reporting
+// TestARepaintIsRateLimitedToOneIntervalInAChat is the ceiling: a print reporting
 // every two seconds, or a burst of events, is still at most one edit a second per
 // chat, so the board is never the reason Telegram refuses an edit.
-func TestARepaintIsRateLimitedToOneASecondInAChat(t *testing.T) {
+func TestARepaintIsRateLimitedToOneIntervalInAChat(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
 
@@ -74,7 +73,7 @@ func TestARepaintIsRateLimitedToOneASecondInAChat(t *testing.T) {
 	}
 
 	repainter := h.repainter()
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 51, Known: true}
 	repainter.Mark("abc")
@@ -91,17 +90,17 @@ func TestARepaintIsRateLimitedToOneASecondInAChat(t *testing.T) {
 	}
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 0 {
-		t.Fatalf("%d chats were painted inside the same second", painted)
+		t.Fatalf("%d chats were painted inside the same interval", painted)
 	}
 
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
-		t.Fatalf("eight changes a second apart painted %d chats, want 1", painted)
+		t.Fatalf("changes a minute apart painted %d chats, want 1", painted)
 	}
 
 	if edits := h.editsIn(h.chat.ChatID); edits != 2 {
-		t.Fatalf("%d edits reached the chat, want 2: one per second at most", edits)
+		t.Fatalf("%d edits reached the chat, want 2: one per interval at most", edits)
 	}
 }
 
@@ -121,7 +120,7 @@ func TestARepaintThatWouldDrawTheSameBytesIsNotSent(t *testing.T) {
 	edits, posted := len(h.sender.edits), len(h.sender.posted)
 
 	repainter.Mark("abc")
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
 		t.Fatalf("the repaint took %d chats, want 1", painted)
@@ -164,7 +163,7 @@ func TestOnlyTheChatsThatShowThePrinterRepaint(t *testing.T) {
 	}
 
 	repainter := h.repainter()
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	h.farm.snapshots[0].Name = "Hermes MK4 renamed"
 	repainter.Mark("abc")
@@ -203,7 +202,7 @@ func TestACardWhosePrinterHasLeftTheFarmPaintsTheGonePage(t *testing.T) {
 	// The printer is deleted from the farm, and the fleet is not empty: an empty
 	// fleet is a start that has not read yet, which is a different thing.
 	h.farm.snapshots = h.farm.snapshots[1:]
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 	repainter.Mark("abc")
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 1 {

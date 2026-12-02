@@ -92,16 +92,19 @@ type Queue struct {
 	now      func() time.Time
 	logf     func(format string, args ...any)
 
-	mu       sync.Mutex
-	jobs     []queued
-	next     map[int64]time.Time
-	closed   bool
-	failure  string
-	sent     int
-	failed   int
-	refused  int
-	lastSent time.Time
-	wake     chan struct{}
+	mu   sync.Mutex
+	jobs []queued
+	next map[int64]time.Time
+	// notBefore is when Telegram has said it will answer again. Nothing is sent
+	// before it, whatever the queue holds.
+	notBefore time.Time
+	closed    bool
+	failure   string
+	sent      int
+	failed    int
+	refused   int
+	lastSent  time.Time
+	wake      chan struct{}
 }
 
 // queued is one job and the chat it is for.
@@ -299,6 +302,7 @@ func (q *Queue) Run(ctx context.Context) {
 
 		_, err := job.do(ctx)
 
+		q.cooldown(err)
 		q.finish(job.chat, err)
 
 		if ctx.Err() != nil {
@@ -309,6 +313,31 @@ func (q *Queue) Run(ctx context.Context) {
 	}
 }
 
+// cooldown holds the whole queue when Telegram has asked for a wait.
+//
+// A 429 is about the bot and not about one message, so the wait it names applies to
+// everything this module would send: the notification behind a rate-limited board
+// edit waits with it, which is correct, Telegram said so. The waiting happens here on
+// the queue's clock rather than inside the job that earned the refusal, because a
+// job that slept for seventy-six minutes was a bot that sent nothing for them.
+func (q *Queue) cooldown(err error) {
+	var api *APIError
+	if !errors.As(err, &api) || api.RetryAfter <= 0 {
+		return
+	}
+
+	until := q.now().Add(time.Duration(api.RetryAfter) * time.Second)
+
+	q.mu.Lock()
+	if until.After(q.notBefore) {
+		q.notBefore = until
+	}
+	q.mu.Unlock()
+
+	q.logf("telegram asked for %s before its next answer; sending is held until %s",
+		time.Duration(api.RetryAfter)*time.Second, until.UTC().Format(time.RFC3339))
+}
+
 // take answers the next job whose chat is ready, or how long to wait for one, or
 // that there is nothing to do at all.
 func (q *Queue) take(now time.Time) (queued, time.Duration, bool) {
@@ -317,6 +346,10 @@ func (q *Queue) take(now time.Time) (queued, time.Duration, bool) {
 
 	if len(q.jobs) == 0 {
 		return queued{}, 0, false
+	}
+
+	if !q.notBefore.IsZero() && now.Before(q.notBefore) {
+		return queued{}, q.notBefore.Sub(now), false
 	}
 
 	var (

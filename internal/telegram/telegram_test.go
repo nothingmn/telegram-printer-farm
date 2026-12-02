@@ -216,6 +216,97 @@ func TestTwoChatsKeepTheirOwnRepaint(t *testing.T) {
 	}
 }
 
+// rateLimited answers every call with a 429 that names a wait, and counts the calls
+// so a test can see how many got through.
+type rateLimited struct {
+	calls int32
+	after int
+}
+
+func (r *rateLimited) refuse() error {
+	atomic.AddInt32(&r.calls, 1)
+
+	return &telegram.APIError{
+		Method:      "sendMessage",
+		Code:        429,
+		Description: "Too Many Requests: retry after 60",
+		RetryAfter:  r.after,
+	}
+}
+
+func (r *rateLimited) SendMessage(context.Context, telegram.SendMessageParams) (telegram.Message, error) {
+	return telegram.Message{}, r.refuse()
+}
+
+func (r *rateLimited) EditMessageText(context.Context, telegram.EditMessageTextParams) (telegram.Message, error) {
+	return telegram.Message{}, r.refuse()
+}
+
+// TestA429HoldsTheWholeQueue is the defect a live install produced: Telegram answered
+// a board edit with "retry after 4544", the client slept it inside that one job, and
+// because the queue sends on one goroutine nothing else was sent for 76 minutes —
+// a print finishing included. A 429 is about the bot, so the wait holds the queue.
+func TestA429HoldsTheWholeQueue(t *testing.T) {
+	sender := &rateLimited{after: 60}
+	queue := telegram.NewQueue(sender, telegram.QueueOptions{Interval: time.Millisecond, Logf: t.Logf})
+
+	if err := queue.Send(1, "first", nil); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+
+	if err := queue.Send(1, "second", nil); err != nil {
+		t.Fatalf("second: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go queue.Run(ctx)
+
+	time.Sleep(300 * time.Millisecond)
+
+	if calls := atomic.LoadInt32(&sender.calls); calls != 1 {
+		t.Fatalf("%d calls were made while Telegram had asked for a wait, want 1", calls)
+	}
+}
+
+// TestALongRetryIsNotSleptOnInsideTheCall is the other half: the wait belongs to the
+// queue's clock, not to the goroutine that would otherwise be frozen by it.
+func TestALongRetryIsNotSleptOnInsideTheCall(t *testing.T) {
+	answered := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+
+		_, _ = io.WriteString(w, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 3600","parameters":{"retry_after":3600}}`)
+	}))
+	defer answered.Close()
+
+	var slept time.Duration
+
+	client := telegram.New("123456:token", telegram.Options{
+		BaseURL: answered.URL,
+		Sleep: func(_ context.Context, wait time.Duration) error {
+			slept += wait
+
+			return nil
+		},
+	})
+
+	start := time.Now()
+
+	if _, err := client.SendMessage(context.Background(), telegram.SendMessageParams{ChatID: 1, Text: "x"}); err == nil {
+		t.Fatalf("a 429 was answered as a success")
+	}
+
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("the call took %s, so the client waited inside it", elapsed)
+	}
+
+	if slept > 20*time.Second {
+		t.Fatalf("the client slept %s inside the call", slept)
+	}
+}
+
 // TestAFullQueueRefusesAPaint is the bound, on the half of the queue that may be
 // bounded: a caller whose work can be recomputed learns that it was dropped, where
 // an unbounded queue is a memory leak with a plausible story. The other half — a

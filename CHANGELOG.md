@@ -11,6 +11,10 @@ the route and the setting key, never a function or a file.
 
 ### Changed
 
+- The board repaints at most once every ten seconds, and when Telegram names a wait the
+  whole queue holds until it has passed instead of one job sleeping inside it. Under load
+  the bot earned `429 too many requests: retry after 4544` and then sent nothing for
+  seventy-six minutes, a print finishing included.
 - `[Pause]` and `[Resume]` ask first, in place: the card offers `[Pause it]` / `[Keep
   printing]`, or `[Resume it]` / `[Leave it paused]`, and nothing moves until one of them
   is pressed. The confirmation is good for sixty seconds and for the print it was drawn

@@ -343,9 +343,18 @@ func (c *Client) call(ctx context.Context, method string, params, into any) erro
 
 		wait := backoff(attempt)
 
+		// A 429 that asks for longer than one call should hold is not slept on: the
+		// caller holds the queue instead, so a long ban delays sending rather than
+		// freezing the one goroutine that sends everything.
+		const maxInlineWait = 20 * time.Second
+
 		var api *APIError
 		if errors.As(err, &api) && api.RetryAfter > 0 {
 			wait = time.Duration(api.RetryAfter) * time.Second
+
+			if wait > maxInlineWait {
+				return err
+			}
 		}
 
 		if err = c.sleep(ctx, wait); err != nil {

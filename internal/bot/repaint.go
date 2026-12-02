@@ -17,13 +17,13 @@ const (
 	// Telegram's own guidance — about one message a second in a chat — and the
 	// board is never the reason a chat's limit is refused: a print reporting every
 	// two seconds, six chats and a farm of ten printers all fold into this.
-	RepaintInterval = time.Second
+	RepaintInterval = 5 * time.Second
 
 	// RepaintScan is how often the readings are compared. A printing printer
 	// publishes a burst every two seconds and the screens round to whole percent
 	// and whole minutes, so a scan this often finds every change a person could
 	// see and asks no host call to do it.
-	RepaintScan = 2 * time.Second
+	RepaintScan = 10 * time.Second
 )
 
 // RepaintOptions is how a Repainter is built.

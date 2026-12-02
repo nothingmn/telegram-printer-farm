@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
@@ -99,7 +98,7 @@ func TestAnAlertsScreenKeepsItselfCurrent(t *testing.T) {
 	}}
 
 	repainter.Mark("abc")
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
 		t.Fatalf("a printer that needs a person painted %d chats, want 1", painted)
@@ -118,7 +117,7 @@ func TestAnAlertsScreenKeepsItselfCurrent(t *testing.T) {
 	h.farm.snapshots[0].Job.Live = false
 
 	repainter.Mark("abc")
-	h.clock.advance(time.Second)
+	h.clock.advance(RepaintInterval)
 
 	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
 		t.Fatalf("a printer that stopped reporting painted %d chats, want 1", painted)

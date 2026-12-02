@@ -46,6 +46,15 @@ them. Which admin could not be reached, and why, is in the module's log.
 `The printer's record could not be read, so nothing was sent.` — without quoting the fault's
 own sentence. The fault is in the log, where the operator can read it.
 
+## Under a rate limit
+
+Telegram limits how often a bot may rewrite one message, and the board is a message this
+extension rewrites. It now does so at most once every ten seconds, and if Telegram ever
+answers "too many requests, retry after N" the wait applies to everything the bot would
+send — a print finishing included — rather than being absorbed by the one call that earned
+it. You do not have to do anything about this; it is here so that a quiet spell is
+understood for what it is.
+
 ## What it sends to Telegram
 
 Printer names and ids, states, job progress and time left, file name, material, temperatures and
