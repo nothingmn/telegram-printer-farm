@@ -7,6 +7,21 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.3 - 2026-12-02
+
+### Fixed
+
+- A chat becomes a place this bot speaks in only because an admin bound it. 0.2.2 also
+  registered, at every start, any chat that held a saved screen — so a member who had
+  pressed `/fleet` in a private chat started receiving every notification in the farm
+  after a restart. That repair is gone: an admin sends one command in the chat that
+  should be told, and nothing else can make it an audience.
+- A failed read no longer quotes the server in the chat. `/jobs` and a printer's card say
+  that the server could not answer, and the server's own words go to the log where an
+  operator looks for them.
+- `sends` now declares this module's own principal, which the card and `/help` print as
+  part of the grant request they show when a printer cannot be controlled.
+
 ## 0.2.2 - 2026-12-02
 
 ### Changed

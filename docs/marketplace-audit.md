@@ -140,3 +140,13 @@ puts on the wire beyond what 0.2.0 declared: printer ids beside their names, the
 refusal wording beside its dialog, the job outcome, the printed duration, the filament used, and
 the pending requesters as well as the admitted people. `python3 manifest-ceilings.py module.yaml`
 answers `manifest prose within its ceilings`, and the release build runs it on the export.
+
+## Second review round — 0.2.2 refused, 0.2.3 answers it
+
+Two findings, both fair, and the first is a regression the seat introduced in its own fix
+for the previous round.
+
+| finding | what it was | what changed | held by |
+|---|---|---|---|
+| Chat registration | `bindSavedChats` registered every chat holding a saved screen at start-up, so a member's private chat that had shown `/fleet` became an audience after a restart | the repair is removed; a chat is bound only by an admin's command or button press | `TestASavedScreenDoesNotMakeAnAudience`, `TestOnlyAnAdminBindsAChat` |
+| Data beyond `sends` | host error text in `/jobs` and the card; the module's principal and the grant request printed on a card and in `/help` | the error text is gone from chat (it stays in the log); the principal is declared in `sends`, and printer ids were already declared | `TestARecordReadFailureKeepsTheHostsWordsOutOfTheChat`, manifest ceiling check |

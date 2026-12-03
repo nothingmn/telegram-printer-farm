@@ -106,7 +106,7 @@ func jobs(_ context.Context, chat *Chat) error {
 
 			return Page{
 				Screen: store.ScreenJobs,
-				Text:   "The prints that ended could not be read from the server: " + err.Error(),
+				Text:   "The prints that ended could not be read from the server. Try again in a moment.",
 				Keys:   keyboard([]telegram.InlineKeyboardButton{back("fl", "‹ Farm")}),
 			}, nil
 		}
@@ -188,7 +188,7 @@ func card(chat *Chat, code string) error {
 
 			return Page{
 				Screen: store.ScreenCard,
-				Text:   nameOf(snapshot) + " — the server could not answer for this printer: " + err.Error(),
+				Text:   nameOf(snapshot) + " — the server could not answer for this printer. Try again in a moment.",
 				Keys: keyboard(
 					[]telegram.InlineKeyboardButton{btn("⟳ Refresh", "c:"+code)},
 					[]telegram.InlineKeyboardButton{back("fl", "‹ Farm")},

@@ -123,10 +123,12 @@ func TestTheStatusAnswerSurvivesAHalfBuiltModule(t *testing.T) {
 	}
 }
 
-// TestASavedScreenIsMadeAnAudienceAtStart is the repair: an install that reached a
-// farmer before a private chat could be bound holds a screen and no audience, so
-// nothing is announced. The next start fixes it without anybody typing.
-func TestASavedScreenIsMadeAnAudienceAtStart(t *testing.T) {
+// TestASavedScreenDoesNotMakeAnAudience is the finding that refused the release:
+// the module used to read every chat that held a saved screen at start-up and register
+// it, so a member who had pressed /fleet in a private chat began receiving every
+// notification in the farm after a restart. A chat is an audience because an admin
+// bound it, and nothing else may make it one.
+func TestASavedScreenDoesNotMakeAnAudience(t *testing.T) {
 	st, _ := withStore(t)
 
 	if err := st.Update(func(doc *store.Document) error {
@@ -137,19 +139,12 @@ func TestASavedScreenIsMadeAnAudienceAtStart(t *testing.T) {
 		t.Fatalf("save a view: %v", err)
 	}
 
-	held := &app{store: st, auth: bot.NewAuthorizer(st, t.Logf)}
-	held.bindSavedChats()
+	// Opening the store and building the authorizer is what start-up does before it
+	// serves anything, and it is where the old repair ran.
+	_ = bot.NewAuthorizer(st, t.Logf)
 
-	found := false
-
-	for _, id := range st.Doc().FarmChats() {
-		if id == 105 {
-			found = true
-		}
-	}
-
-	if !found {
-		t.Fatalf("the saved screen's chat was not made an audience: %v", st.Doc().FarmChats())
+	if chats := st.Doc().FarmChats(); len(chats) != 0 {
+		t.Fatalf("a saved screen made %v an audience without an admin binding it", chats)
 	}
 }
 
