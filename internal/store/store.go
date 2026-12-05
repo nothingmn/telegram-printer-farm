@@ -480,6 +480,86 @@ func (d Document) FarmChats() []int64 {
 
 // ---- people --------------------------------------------------------------
 
+// SpeaksIn reports whether this bot may speak in a chat.
+//
+// Two things make a chat one it speaks in: an admin bound it, or it is the private
+// chat of somebody the farm has admitted — a private chat's id is the person's user
+// id. Nothing else does. A screen left behind in a member's private chat is a screen,
+// not an audience, and a review refused a release that could not tell the two apart.
+func (d Document) SpeaksIn(chatID int64) bool {
+	if _, bound := d.ChatByID(chatID); bound {
+		return true
+	}
+
+	return d.Allowed(chatID)
+}
+
+// dropPrivateChat forgets everything the module kept for one person's private chat:
+// the chat itself, the board message it holds, and any confirmation minted there.
+func (d *Document) dropPrivateChat(personID int64) {
+	chats := d.Chats[:0]
+
+	for _, chat := range d.Chats {
+		if chat.ID != personID {
+			chats = append(chats, chat)
+		}
+	}
+
+	d.Chats = chats
+	d.ForgetView(personID)
+
+	confirmed := d.Confirmations[:0]
+
+	for _, held := range d.Confirmations {
+		if held.ChatID != personID {
+			confirmed = append(confirmed, held)
+		}
+	}
+
+	d.Confirmations = confirmed
+}
+
+// PruneRemoved drops what earlier releases left behind for people who were removed
+// before removal cleaned up after itself, and answers how many chats it dropped.
+//
+// It is idempotent and it skips anybody who has since been let back in: a removal is
+// a record, and a record of one is not a standing instruction to keep them out.
+func (d *Document) PruneRemoved() int {
+	dropped := 0
+
+	for _, removal := range d.Removals {
+		if d.Allowed(removal.PersonID) {
+			continue
+		}
+
+		if _, bound := d.ChatByID(removal.PersonID); bound {
+			dropped++
+		}
+
+		d.dropPrivateChat(removal.PersonID)
+		d.DropOutboxChat(removal.PersonID)
+	}
+
+	return dropped
+}
+
+// DropOutboxChat forgets every notification still waiting for one chat, and answers
+// how many it dropped.
+func (d *Document) DropOutboxChat(chatID int64) int {
+	kept := d.Outbox[:0]
+
+	for _, held := range d.Outbox {
+		if held.ChatID != chatID {
+			kept = append(kept, held)
+		}
+	}
+
+	dropped := len(d.Outbox) - len(kept)
+	d.Outbox = kept
+
+	return dropped
+}
+
 // PersonByID returns the person with that user id.
 func (d Document) PersonByID(id int64) (Person, bool) {
 	for _, held := range d.People {
@@ -602,6 +682,13 @@ func (d *Document) RemovePerson(id, by int64, at time.Time) error {
 	// Who removed whom, and when, is a fact an operator may have to answer for.
 	// It is kept bounded and beside the row rather than in a log line, because the
 	// module's log is rotated by the host and this is the record.
+	// Removing somebody has to stop what they receive, not only what they can do.
+	// Their private chat is an audience if an admin bound it, their board is a
+	// message that would keep being rewritten, and anything waiting in the outbox
+	// would still go out. A review refused a release where removal left all three.
+	d.dropPrivateChat(id)
+	d.DropOutboxChat(id)
+
 	d.Removals = append(d.Removals, Removal{PersonID: id, RemovedBy: by, At: at.UTC()})
 
 	if len(d.Removals) > MaxRemovals {

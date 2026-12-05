@@ -83,7 +83,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.2.3")
+	release = extension.Version("0.2.4")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -308,6 +308,21 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 	default:
 		next.store = st
 		logf("the store is %s (schema version %d)", st.Path(), st.Doc().SchemaVersion)
+
+		// An install that removed somebody under an earlier release still holds their
+		// private chat, their board and anything waiting for them: removal did not
+		// clean up after itself until this release. One idempotent pass fixes them.
+		pruned := 0
+
+		if err := st.Update(func(doc *store.Document) error {
+			pruned = doc.PruneRemoved()
+
+			return nil
+		}); err != nil {
+			logf("the chats of people removed by an earlier release could not be pruned: %v", err)
+		} else if pruned > 0 {
+			logf("%d chat(s) left behind by people removed under an earlier release were dropped", pruned)
+		}
 	}
 
 	next.guard, err = bot.LoadGuard()
@@ -429,6 +444,7 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Muted:    next.muted,
 			Code:     bot.Code,
 			Outbox:   outbox,
+			SpeaksIn: func(chatID int64) bool { return next.store.Doc().SpeaksIn(chatID) },
 			Logf:     logf,
 		}, queuePoster{next.queue})
 	}

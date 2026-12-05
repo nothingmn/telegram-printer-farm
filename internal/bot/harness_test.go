@@ -419,6 +419,15 @@ func newHarness(t *testing.T) *harness {
 
 	stored := st
 
+	// The chat this harness speaks in is one an admin bound, which is what every
+	// real install has before a single screen is drawn. Without it the repainter
+	// refuses to touch a chat nobody is an audience for, which is the rule.
+	if err := stored.Update(func(doc *store.Document) error {
+		return doc.AddChat(store.Chat{ID: -100, Title: "the garage", Kind: "group"})
+	}); err != nil {
+		t.Fatalf("bind the harness chat: %v", err)
+	}
+
 	written := &lines{out: t.Logf}
 	board := NewBoard(stored, queue, recorder, written.logf)
 

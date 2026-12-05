@@ -7,6 +7,19 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.4 - 2026-12-03
+
+### Fixed
+
+- Removing a person now stops what they receive, not only what they can do. Their
+  private chat stops being a place this bot speaks in, the board it holds stops being
+  rewritten, and any notification waiting for them is dropped. An install that removed
+  somebody under an earlier release clears those on the next start, and says so in one
+  log line.
+- A store that could not be written no longer puts the module's data directory path in
+  the chat. The message says the change could not be saved and to try again; the path
+  and the reason go to the log.
+
 ## 0.2.3 - 2026-12-02
 
 ### Fixed

@@ -283,7 +283,9 @@ func mute(chat *Chat, code string) error {
 		return nil
 	})
 	if err != nil {
-		return chat.Sayf("That printer could not be muted: %v", err)
+		chat.Logf("chat %d could not mute printer %s: %v", chat.ChatID, snapshot.ID, err)
+
+		return chat.Say("That printer could not be muted. Try again in a moment.")
 	}
 
 	chat.Logf("chat %d muted printer %s", chat.ChatID, snapshot.ID)
@@ -302,7 +304,9 @@ func setVolume(chat *Chat, volume string) error {
 		return doc.SetVolume(chat.ChatID, volume)
 	})
 	if err != nil {
-		return chat.Sayf("That could not be saved: %v", err)
+		chat.Logf("chat %d could not save a change: %v", chat.ChatID, err)
+
+		return chat.Say("That could not be saved. Try again in a moment.")
 	}
 
 	chat.Logf("chat %d is on alerts: %s", chat.ChatID, volume)
@@ -341,7 +345,9 @@ func toggleMute(chat *Chat, code string) error {
 		return nil
 	})
 	if err != nil {
-		return chat.Sayf("That could not be saved: %v", err)
+		chat.Logf("chat %d could not save a change: %v", chat.ChatID, err)
+
+		return chat.Say("That could not be saved. Try again in a moment.")
 	}
 
 	if muted {
@@ -429,7 +435,7 @@ func removePerson(chat *Chat, id int64) error {
 	if err != nil {
 		chat.Logf("person %d could not be removed: %v", id, err)
 
-		return chat.Say("That person could not be removed: " + err.Error())
+		return chat.Say("That person could not be removed. Try again in a moment.")
 	}
 
 	chat.Logf("user %d removed person %d", chat.User.ID, id)

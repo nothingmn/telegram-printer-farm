@@ -150,3 +150,10 @@ for the previous round.
 |---|---|---|---|
 | Chat registration | `bindSavedChats` registered every chat holding a saved screen at start-up, so a member's private chat that had shown `/fleet` became an audience after a restart | the repair is removed; a chat is bound only by an admin's command or button press | `TestASavedScreenDoesNotMakeAnAudience`, `TestOnlyAnAdminBindsAChat` |
 | Data beyond `sends` | host error text in `/jobs` and the card; the module's principal and the grant request printed on a card and in `/help` | the error text is gone from chat (it stays in the log); the principal is declared in `sends`, and printer ids were already declared | `TestARecordReadFailureKeepsTheHostsWordsOutOfTheChat`, manifest ceiling check |
+
+## Third review round — 0.2.3 refused, 0.2.4 answers it
+
+| finding | what it was | what changed | held by |
+|---|---|---|---|
+| Removal stopped acting, not receiving | `RemovePerson` kept the person's bound private chat, their saved screen and their queued notifications, so a removed admin's chat still received everything and their board kept being rewritten | removal now drops the chat, the view, the confirmations and the outbox rows for that chat; `SpeaksIn` refuses any chat that is neither bound nor an admitted person's private chat, and both the repainter and the outbox replay ask it; a start-up pass prunes what earlier releases left behind | `TestRemovingAPersonTakesTheirChatAndWhatsWaitingForIt`, `TestSpeaksInIsBoundOrAdmitted`, `TestAChatThisBotDoesNotSpeakInIsNotRepainted` (proved to bite: with the guard disabled it reports "1 chats were repainted…"), `TestPruneRemovedDropsWhatAnOlderReleaseLeft`, `TestPruneRemovedLeavesSomebodyWhoCameBack` |
+| Store errors quoted the data path | four command handlers answered a failed write with the error text, which carries the module's data directory | the text goes to the log; the chat says the change could not be saved | the four handlers read; no chat text carries an `err` |

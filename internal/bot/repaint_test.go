@@ -153,6 +153,14 @@ func TestOnlyTheChatsThatShowThePrinterRepaint(t *testing.T) {
 	)
 
 	err := h.store.Update(func(doc *store.Document) error {
+		// Both chats are ones this bot speaks in; the rule is that a chat nobody
+		// bound is never painted, so binding them is part of the fixture.
+		for _, id := range []int64{fleetChat, otherChat} {
+			if err := doc.AddChat(store.Chat{ID: id, Kind: "group"}); err != nil {
+				return err
+			}
+		}
+
 		doc.SetView(store.View{ChatID: fleetChat, MessageID: 9, Screen: store.ScreenFleet})
 		doc.SetView(store.View{ChatID: otherChat, MessageID: 10, Screen: store.ScreenCard, Device: "def"})
 
@@ -266,5 +274,49 @@ func TestAStartThatHasNotReadAnythingMarksNothing(t *testing.T) {
 
 	if moved := repainter.scanOnce(); len(moved) != 0 {
 		t.Fatalf("a fleet nobody has read marked %v", moved)
+	}
+}
+
+// TestAChatThisBotDoesNotSpeakInIsNotRepainted is the other half of the removal
+// finding: a screen left behind in a chat that is no longer an audience must stop
+// being rewritten. Before this, a removed person's board kept updating live.
+//
+// The screen has to exist for the test to mean anything, so the card is painted first
+// and only the binding is dropped — which is exactly what happens when a person an
+// admin had let in is removed and their private chat stops being an audience.
+func TestAChatThisBotDoesNotSpeakInIsNotRepainted(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	if _, known := h.store.Doc().ViewFor(h.chat.ChatID); !known {
+		t.Fatalf("the card left no screen behind, so there is nothing to guard")
+	}
+
+	before := h.editsIn(h.chat.ChatID)
+
+	repainter := h.repainter()
+
+	if err := h.store.Update(func(doc *store.Document) error {
+		if _, bound := doc.ChatByID(h.chat.ChatID); bound {
+			return doc.RemoveChat(h.chat.ChatID)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("drop the binding: %v", err)
+	}
+
+	repainter.Mark("abc")
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 0 {
+		t.Fatalf("%d chats were repainted for a chat this bot does not speak in", painted)
+	}
+
+	if after := h.editsIn(h.chat.ChatID); after != before {
+		t.Fatalf("the screen of a chat this bot does not speak in was rewritten: %d edits before, %d after", before, after)
 	}
 }

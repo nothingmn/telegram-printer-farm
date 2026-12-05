@@ -347,6 +347,13 @@ func (r *Repainter) paintDue(now time.Time) int {
 			return painted
 		}
 
+		// A chat this bot no longer speaks in is left alone: a removal drops the
+		// chat, and a screen it left behind must not keep being rewritten for somebody
+		// who is no longer admitted.
+		if r.store != nil && !r.store.Doc().SpeaksIn(chatID) {
+			continue
+		}
+
 		if err := r.board.Paint(chatID, func(ctx context.Context) (Page, error) {
 			return r.page(ctx, chatID)
 		}); err != nil {

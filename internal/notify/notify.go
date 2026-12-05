@@ -123,6 +123,10 @@ type Options struct {
 	Now func() time.Time
 	// Logf takes one line per message: queued, delivered, or neither.
 	Logf func(format string, args ...any)
+	// SpeaksIn reports whether this bot may still speak in a chat. A replay skips a
+	// chat it may not: a row written before somebody was removed is not news for
+	// them afterwards. Nil allows every chat, which is what a test wants.
+	SpeaksIn func(chatID int64) bool
 }
 
 // Notifier turns events into messages, and decides which chats hear them.
@@ -385,6 +389,16 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 	now := n.options.Now()
 
 	for _, held := range n.outbox.Waiting() {
+		if n.options.SpeaksIn != nil && !n.options.SpeaksIn(held.ChatID) {
+			dropped++
+
+			if err := n.outbox.Done(held.ID); err != nil {
+				n.options.Logf("a notification to a chat this bot no longer speaks in could not be dropped: %v", err)
+			}
+
+			continue
+		}
+
 		if now.Sub(held.CreatedAt) > ResumeWindow {
 			dropped++
 
