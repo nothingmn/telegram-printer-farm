@@ -284,6 +284,18 @@ func (c *Client) EditMessageText(ctx context.Context, params EditMessageTextPara
 	return sent, err
 }
 
+// DeleteMessage removes one message this module posted. It is used for one thing:
+// taking the screen the chat held out of it when a command posts the new one, so a
+// chat holds one screen rather than a column of them.
+func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) error {
+	params := struct {
+		ChatID    int64 `json:"chat_id"`
+		MessageID int64 `json:"message_id"`
+	}{ChatID: chatID, MessageID: messageID}
+
+	return c.callWithin(ctx, "deleteMessage", sendTimeout, params, nil)
+}
+
 // AnswerCallbackQuery clears the pending mark a button press leaves on a client.
 func (c *Client) AnswerCallbackQuery(ctx context.Context, params AnswerCallbackQueryParams) error {
 	return c.callWithin(ctx, "answerCallbackQuery", sendTimeout, params, nil)

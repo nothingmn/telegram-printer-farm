@@ -509,10 +509,14 @@ func TestAnAllowedPersonGetsTheMenu(t *testing.T) {
 	}
 }
 
-// TestEveryScreenIsAnEditOfTheSameMessage is decision 7's navigation: nothing
-// accumulates, so the second screen in a chat edits the first message instead of
-// posting a second one.
-func TestEveryScreenIsAnEditOfTheSameMessage(t *testing.T) {
+// TestACommandIsAnsweredWhereThePersonIsLooking is the bug a phone found in 0.2.4.
+//
+// Every screen edits the one message the chat holds, and that message was posted once
+// and then stayed where it was. A week of announcements later, a typed command edited a
+// message far above the conversation: six commands worked, the person saw only the
+// button's acknowledgement, and reported six broken commands. A command is answered with
+// a new message now, and the screen it replaces is taken out of the chat.
+func TestACommandIsAnsweredWhereThePersonIsLooking(t *testing.T) {
 	f := newFixture(t)
 	f.auth.Seed(2)
 
@@ -523,20 +527,35 @@ func TestEveryScreenIsAnEditOfTheSameMessage(t *testing.T) {
 		t.Fatalf("fleet: %v", err)
 	}
 
+	if sent := len(f.held.sender.sent); sent != 1 {
+		t.Fatalf("%d messages were posted for the first screen, want 1", sent)
+	}
+
+	first := f.held.sender.posted[0]
+
 	if err := jobs(context.Background(), f.held.chat); err != nil {
 		t.Fatalf("jobs: %v", err)
 	}
 
-	if sent := len(f.held.sender.sent); sent != 1 {
-		t.Fatalf("%d messages were posted, want 1: %v", sent, f.held.sender.sent)
+	if edits := len(f.held.sender.edits); edits != 0 {
+		t.Fatalf("%d edits were made; a command is answered with a new message", edits)
 	}
 
-	if edits := len(f.held.sender.edits); edits != 1 {
-		t.Fatalf("%d edits were made, want 1", edits)
+	if sent := len(f.held.sender.sent); sent != 2 {
+		t.Fatalf("%d messages were posted, want 2: the second command has its own", sent)
 	}
 
-	if f.held.sender.edits[0].MessageID != f.held.sender.posted[0] {
-		t.Fatal("the second screen did not edit the message the first one posted")
+	if second := f.held.sender.posted[1]; second == first {
+		t.Fatal("the second command was answered in the first command's message")
+	}
+
+	if len(f.held.sender.deleted) != 1 || f.held.sender.deleted[0] != first {
+		t.Fatalf("the replaced screen was not removed: deleted %v, wanted [%d]", f.held.sender.deleted, first)
+	}
+
+	held, known := f.held.chat.Board.View(102)
+	if !known || held.MessageID != f.held.sender.posted[1] {
+		t.Fatalf("the chat's screen is not the message just posted: view %+v", held)
 	}
 }
 

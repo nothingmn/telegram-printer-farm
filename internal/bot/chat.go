@@ -93,6 +93,7 @@ type Sender interface {
 	SendMessage(ctx context.Context, params telegram.SendMessageParams) (telegram.Message, error)
 	EditMessageText(ctx context.Context, params telegram.EditMessageTextParams) (telegram.Message, error)
 	AnswerCallbackQuery(ctx context.Context, params telegram.AnswerCallbackQueryParams) error
+	DeleteMessage(ctx context.Context, chatID, messageID int64) error
 }
 
 // Chat is one message being answered: what was said, where, by whom, and
@@ -160,13 +161,28 @@ func (c *Chat) Say(text string) error {
 // Sayf is Say with a format.
 func (c *Chat) Sayf(format string, args ...any) error { return c.Say(fmt.Sprintf(format, args...)) }
 
-// Paint draws one screen into this chat's one message.
+// Paint answers with one screen, where the person is looking.
+//
+// When the message that asked is the screen this chat already holds, the answer is an
+// edit of it: that is a button press on a board the person has open in front of them.
+// Otherwise — a command typed into the chat, or a button on a screen that has since
+// been replaced — the answer is a new message.
+//
+// The rule is not decoration. Every screen edits the one message the chat holds, and
+// that message was posted once and then stays put: a week of announcements later, a
+// typed command edited a message far above the conversation, the person saw only the
+// button's acknowledgement, and six working commands looked like six broken ones.
 func (c *Chat) Paint(build Builder) error {
 	if c.Board == nil {
 		return fmt.Errorf("bot: this handler has no board to paint")
 	}
 
-	return c.Board.Paint(c.ChatID, build)
+	held, known := c.Board.View(c.ChatID)
+	if known && held.MessageID != 0 && held.MessageID == c.MessageID {
+		return c.Board.Paint(c.ChatID, build)
+	}
+
+	return c.Board.PaintFresh(c.ChatID, build)
 }
 
 // permission is whether this module may operate one printer, as a screen needs

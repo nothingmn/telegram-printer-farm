@@ -83,7 +83,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.2.4")
+	release = extension.Version("0.2.5")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator

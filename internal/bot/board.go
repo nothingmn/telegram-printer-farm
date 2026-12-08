@@ -79,6 +79,51 @@ func (b *Board) Views() []store.View {
 	return b.store.Doc().Views
 }
 
+// PaintFresh draws a screen as a new message and adopts it as the chat's one screen.
+//
+// It is what a command is answered with: the screen appears under what the person just
+// typed, instead of being edited into a message a week up the history. The message it
+// replaces is deleted, so the chat keeps one screen and the announcements around it.
+func (b *Board) PaintFresh(chatID int64, build Builder) error {
+	return b.queue.EnqueueCoalesced(chatID, "board", func(ctx context.Context) (telegram.Message, error) {
+		page, err := build(ctx)
+		if err != nil {
+			if errors.Is(err, ErrNoPaint) {
+				return telegram.Message{}, nil
+			}
+
+			b.logf("the screen for chat %d could not be built: %v", chatID, err)
+
+			return telegram.Message{}, err
+		}
+
+		held, known := b.View(chatID)
+
+		sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
+			ChatID:      chatID,
+			Text:        page.Text,
+			ReplyMarkup: page.Keys,
+		})
+		if err != nil {
+			return sent, err
+		}
+
+		if sent.MessageID != 0 {
+			b.remember(chatID, sent.MessageID, page)
+		}
+
+		if known && held.MessageID != 0 && held.MessageID != sent.MessageID {
+			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
+				// A screen somebody already cleared by hand is not a failure worth a
+				// second attempt: the new one is posted and is the chat's screen now.
+				b.logf("the screen chat %d held before could not be removed: %v", chatID, err)
+			}
+		}
+
+		return sent, nil
+	})
+}
+
 // same reports whether a chat's message already draws this page, byte for byte.
 func (b *Board) same(chatID int64, page Page) bool {
 	held := fingerprint(page)

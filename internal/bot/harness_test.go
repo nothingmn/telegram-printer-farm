@@ -55,6 +55,7 @@ type sender struct {
 	edits   []telegram.EditMessageTextParams
 	answers []telegram.AnswerCallbackQueryParams
 	posted  []int64
+	deleted []int64
 	next    int64
 	fail    error
 	// editFail is what EditMessageText answers when a test needs an edit to fail.
@@ -87,6 +88,15 @@ func (s *sender) EditMessageText(_ context.Context, params telegram.EditMessageT
 	}
 
 	return telegram.Message{MessageID: params.MessageID, Chat: telegram.Chat{ID: params.ChatID}}, nil
+}
+
+func (s *sender) DeleteMessage(_ context.Context, chatID, messageID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.deleted = append(s.deleted, messageID)
+
+	return nil
 }
 
 func (s *sender) AnswerCallbackQuery(_ context.Context, params telegram.AnswerCallbackQueryParams) error {

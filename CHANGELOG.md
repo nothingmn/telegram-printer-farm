@@ -7,6 +7,17 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.5 - 2026-12-08
+
+### Fixed
+
+- A command is answered where the person is looking. Every screen is an edit of the one
+  message a chat holds, and that message was posted once and stayed where it was: a few
+  days of announcements later, `/fleet`, `/jobs`, `/alerts`, `/people`, `/help` and the
+  Card button all worked and changed a message far above the conversation, so nothing
+  appeared. A command now posts a fresh screen and removes the one it replaces; a button
+  pressed on the current screen still edits it in place.
+
 ## 0.2.4 - 2026-12-03
 
 ### Fixed
