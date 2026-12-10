@@ -202,3 +202,26 @@ keys.
 
 `sends` is unchanged: the button labels were already declared as `buttons or wording`, and
 the two values that answer a dialog go to the printer and never to Telegram.
+
+## 0.2.9 — an end with no outcome is not news, one start is one print, and the buttons travel
+
+Live evidence from the operator's own printer: ten job rows in one day, six of them the
+same five-hour file alternating with an eight-minute one, every one idle with no outcome
+and no start or end time; and a needs-you notification that arrived with the dialog's code
+and no buttons, because this host's `issues.changed` carries the code alone. Two rows of
+the 0.2.8 table above are superseded by the first three rows here.
+
+| what | where it comes from | how it reads | held by |
+|---|---|---|---|
+| a settle with no outcome, with a dialog up or without one, or a settle that named none | the platform's `unknown` outcome, which this host writes for every row its job pointer leaves behind | nothing is announced; the file and the moment are noted per printer and the printer's running file is left alone | `TestAnUnknownEndIsAnnouncedNowhere`, `TestAnUnknownSettleIsAnnouncedNowhere` |
+| a start naming the file the printer is already reported as running | `running`, per printer, in the notifier's memory | nothing is announced, and one log line says the printer is already reported as running it | `TestASecondStartOfTheSameFileIsSilent` (silence at three minutes, so the running file is the only thing that can be doing it) |
+| a start naming a different file inside two minutes of an announced start | `startedAt`, per printer, and `FlapWindow` | nothing is announced, and one log line says the previous start was moments ago; past the window the same frame announces normally | `TestAStartOfAnotherFileMomentsLaterIsThePointerFlapping` |
+| a start after a print that really ended | `forget`, called for finished, failed and cancelled and never for an unknown end | announced at once, however soon it comes: the printer is free | `TestAFinishedPrintFreesThePrinterForTheNextStart` |
+| the buttons on a needs-you message the event carried none of | `Options.DialogLabels`, wired in main to `Snapshot(deviceID).Dialogue.Buttons` | the machine's own labels, in its order, three to a row, as `dq:<code>:<index>`; the sentence names the same labels | `TestANeedsYouMessageTakesItsButtonsFromTheMachineWhenTheEventHasNone` |
+| a needs-you message with no live labels at all | the same read, empty for a printer this module has no reading of | `Card` and `Mute this printer`, exactly as before | `TestANeedsYouMessageWithNoLiveButtonsKeepsTheCardAndTheMute` |
+| the event carrying its own buttons | `events.Event.Dialog.Buttons` | unchanged, and it still wins: a frame that listed the buttons listed the ones the machine had when it published | `TestANeedsYouMessageCarriesThatDialogsButtons` |
+| the press on one of them | the record's `/dialog/*` subtree, re-read at the press | unchanged; `DialogLabels` is read for the message only and the handler was not touched | `TestADialogPressDrawsAConfirmationAndSendsNothing`, `TestADialogPressBeyondTheLiveButtonsIsRefused` |
+
+`sends` is unchanged at 298 characters: the button labels were already declared as `buttons
+or wording`, no new field travels, and the only thing that stops going to Telegram is the
+line for a print that ended with no outcome — which was covered by `outcome`.

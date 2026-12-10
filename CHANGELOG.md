@@ -7,6 +7,33 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.9 - 2026-12-10
+
+### Fixed
+
+- A print that ends with no outcome is not announced at all. It is not reworded: the
+  message is gone, with a dialog up or without one. On this farm those frames are usually
+  not ends — Prusa Connect writes a fresh job row every time the printer's job pointer
+  flaps, and ten rows were seen for one printer in a day, six of them the same five-hour
+  file alternating with an eight-minute one, every row idle with no start and no end time.
+  Each one used to earn a line saying a print had ended without saying how, naming
+  whichever file the pointer happened to hold, seconds after the message that already said
+  what the printer wanted. Nothing is recorded in the chat for them now; the file is still
+  remembered, so the start that follows an interrupted print still reads `▲ resumed`.
+- A print is announced as started once. A start naming the file the printer is already
+  reported as running is the same print still going and is not announced again, and a
+  start naming a different file within two minutes of an announced start is the pointer
+  flapping rather than a second print. A print that really ends — finished, failed or
+  cancelled — frees the printer, so the next start is announced however soon it comes.
+  Both are logged in one line naming the printer and the file, so a silence has a reason
+  in the log even when the chat has none.
+- The needs-you message carries the machine's own buttons again. The event that raises it
+  often carries the dialog's code and no button list at all, so the message arrived with
+  `Card` and `Mute this printer` and no way to answer the machine. The buttons are read
+  from this module's own reading of the printer's state tree — the same reading the card
+  draws and a press answers against — and they come out in the machine's order, three to a
+  row, with the same payloads a press already understood.
+
 ## 0.2.8 - 2026-12-10
 
 ### Fixed

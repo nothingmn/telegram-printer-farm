@@ -11,9 +11,7 @@
 //
 // # What is announced, and what is not
 //
-//   - a print starting, and a print ending — finished, failed, cancelled, or
-//     ended with no outcome at all, which is "the print ended and the printer did
-//     not say how" and never "failed";
+//   - a print starting, once, and a print ending — finished, failed or cancelled;
 //   - a printer that needs a person: `awaiting_operator`, which means a dialog is
 //     up and nothing happens until somebody answers it, with the machine's own
 //     buttons on the message so it can be answered from the phone.
@@ -23,19 +21,31 @@
 // or departed: a printer switched off overnight is not an alert, and `departed`
 // is the issue reason that says exactly that.
 //
-// # An attention dialog is one event, not three
+// # An end with no outcome is not news at all
 //
-// The host ends a job row the moment a printer drops into ATTENTION and opens a
-// fresh one when the print carries on, and the outcome it records for the first is
-// `unknown` because nobody told it how the interrupted row ended. Announced as it
-// arrives, one sheet warning mid-print reads as needs-you, then "ended and did not
-// say how" at 0 percent, then started again — three messages for one interruption,
-// and the middle one is the alarming one. So a settled frame with no outcome is
-// not announced while the printer has a dialog up: the person already knows, from
-// the message that has the machine's buttons on it. The note is kept per printer
-// with its file and the moment, and the start that follows within ResumeAfter of
-// the same file says "resumed" rather than "started", because that is what
-// happened: the print never stopped.
+// The host records `unknown` for a row nobody said the end of, and on this farm
+// that is usually not an end: it writes a fresh row every time the printer's job
+// pointer flaps. Ten rows were observed for one printer in a day, six of them the
+// same five-hour file alternating with an eight-minute one, every row idle with no
+// start and no end time. Announced, that is a stream of "the print ended and the
+// printer did not say how" lines naming whichever file the pointer happened to
+// hold: alarming, contradictory, and about the host's bookkeeping rather than the
+// print. So a settled frame that named no outcome announces nothing at all, with a
+// dialog up or without one. The file and the moment are still kept per printer,
+// because the start that follows an interruption of the same file within
+// ResumeAfter reads as resumed — that is what happened: the print never stopped.
+//
+// # One start is one print
+//
+// A start is announced once, and the notifier keeps two things per printer in
+// memory to know what "once" means: the file it is running, and when it last
+// announced a start. A start naming the file already running is the same print
+// still going. A start naming a different file moments after an announced start is
+// the pointer flapping rather than two prints. A settle that really ended the print
+// clears both, so the next start is announced however soon it comes, and a settle
+// that named no outcome clears neither, because the print it names is still the one
+// running. The memory dies with the process: a notifier that did not see the start
+// says nothing about it.
 //
 // # Not a queue, and not a send
 //
@@ -90,6 +100,18 @@ const AttentionRepeat = 10 * time.Minute
 // start, and saying otherwise would dress a fresh print up as a resumption.
 const ResumeAfter = 15 * time.Minute
 
+// FlapWindow is how soon a start of a different file after an announced start is
+// read as the printer's job pointer moving rather than as a second print.
+//
+// Prusa Connect writes a new job row every time the pointer a printer reports flips.
+// Ten rows were observed for one printer in a day — the same five-hour file
+// alternating with an eight-minute one — and every row idle, with no start and no
+// end time. Two files trading places inside two minutes is that. A second print
+// really beginning inside two minutes of the first is not a thing a person does by
+// accident, and if they do it deliberately the start is announced once, two minutes
+// later, when the pointer settles.
+const FlapWindow = 2 * time.Minute
+
 // Poster is where a notification goes. *telegram.Queue's send satisfies it
 // through the adapter in main, so this package holds no queue.
 //
@@ -141,10 +163,17 @@ type Options struct {
 	Muted func(chatID int64, deviceID string) bool
 	// Code is the short stable id a printer's buttons carry.
 	Code func(deviceID string) string
-	// Asking reports whether a printer has a dialog up right now — the machine is
-	// waiting on a person for something. Nil means the question is never asked, and
-	// a print that ends with no outcome is announced like any other.
-	Asking func(deviceID string) bool
+	// DialogLabels is the machine's own button labels for a printer's dialog, in the
+	// machine's order, read from the module's own reading of the printer's state
+	// tree. Nil means none, and then a needs-you message falls back to the card and
+	// the mute.
+	//
+	// It exists because the `issues.changed` frame often carries the dialog's code
+	// and no button list at all: an MK4 raises an attention state with a code and
+	// three buttons, and the frame the host publishes has only the code. The buttons
+	// are in the state tree, which is where the press handler reads them from, and
+	// this is the same reading the card draws.
+	DialogLabels func(deviceID string) []string
 	// Outbox is where a message is written down before it is queued, so one
 	// Telegram has not taken survives the process. Nil is a module with no
 	// store: it sends and forgets, which is all such an install can do.
@@ -168,6 +197,8 @@ type Notifier struct {
 	mu           sync.Mutex
 	attention    map[string]time.Time
 	interrupted  map[string]interruption
+	running      map[string]string
+	startedAt    map[string]time.Time
 	sent         int
 	skipped      int
 	failed       int
@@ -175,8 +206,8 @@ type Notifier struct {
 	warnedOutbox bool
 }
 
-// interruption is one print that ended with no outcome while its printer was
-// asking something: the file it was printing, and when the frame arrived.
+// interruption is one print that ended with no outcome: the file it was printing,
+// and when the frame arrived.
 //
 // It is memory and not a record. A restart loses it and the start that follows
 // reads as a start, which is the honest answer for a process that did not see the
@@ -218,6 +249,8 @@ func New(options Options, poster Poster) *Notifier {
 		outbox:      options.Outbox,
 		attention:   map[string]time.Time{},
 		interrupted: map[string]interruption{},
+		running:     map[string]string{},
+		startedAt:   map[string]time.Time{},
 	}
 }
 
@@ -228,17 +261,30 @@ func New(options Options, poster Poster) *Notifier {
 func (n *Notifier) Announce(held events.Event) {
 	switch held.Kind {
 	case events.JobStarted:
-		n.each(held, VolumeAll, n.startLine(held), buttons(n.options.Code(held.DeviceID)))
+		line, quiet := n.begin(held)
+		if quiet != "" {
+			n.options.Logf("%s started %q; nothing is announced because %s",
+				printer(held), held.File, quiet)
+
+			return
+		}
+
+		n.each(held, VolumeAll, line, buttons(n.options.Code(held.DeviceID)))
 	case events.JobSettled:
-		// A print that ends while its printer is asking something is the host
-		// closing one row and about to open another. Nothing is announced: the
-		// dialog message is the news, and an "ended, no outcome" behind it reads as
-		// a failure the machine has not reported.
-		if held.Outcome == events.OutcomeUnknown && n.asking(held.DeviceID) {
+		// A print the host ended without saying how ended is never news. On this
+		// farm it is usually not a print ending at all: the host writes a fresh row
+		// for every flap of the printer's job pointer, all of them idle and without a
+		// start or an end time, and announced they arrive as a stream of lines that
+		// contradict each other about a print that is still running. The file and the
+		// moment are kept, so the start that follows the same file can read as
+		// resumed, and the running file is left alone: the print did not end.
+		if held.Outcome == events.OutcomeUnknown || held.Outcome == "" {
 			n.withhold(held)
 
 			return
 		}
+
+		n.forget(held)
 
 		volume := VolumeAll
 		if errorsOnly(held) {
@@ -251,8 +297,13 @@ func (n *Notifier) Announce(held events.Event) {
 			return
 		}
 
-		n.each(held, VolumeErrors, needsPerson(held),
-			AttentionKeys(n.options.Code(held.DeviceID), dialogButtonLabels(held.Dialog)))
+		// The frame often carries the code and no buttons, so the labels come from the
+		// machine's own reading when the frame has none. One decision, made once: the
+		// sentence and the keys under it name the same buttons.
+		labels := n.labels(held)
+
+		n.each(held, VolumeErrors, needsPerson(held, labels),
+			AttentionKeys(n.options.Code(held.DeviceID), labels))
 	}
 }
 
@@ -508,15 +559,31 @@ func (n *Notifier) first(held events.Event) bool {
 	return true
 }
 
-// asking reports whether a printer has a dialog up right now. A notifier built
-// without the question never suppresses anything, which is what an install that
-// wires no fleet answer should do.
-func (n *Notifier) asking(deviceID string) bool {
-	return n.options.Asking != nil && n.options.Asking(deviceID)
+// labels is the buttons to put under a needs-you message: the ones the frame
+// carried, and the machine's own when it carried none.
+//
+// The order of preference is the order of trust. A frame that listed the buttons
+// listed the buttons the machine had at the moment it published, so it wins. The
+// state tree is the module's own reading of the same dialog and is what the press
+// handler answers against, so it is the next best thing, and it is the only thing
+// when the frame carries a code alone — which is what this farm's host does.
+func (n *Notifier) labels(held events.Event) []string {
+	if labels := dialogButtonLabels(held.Dialog); len(labels) > 0 {
+		return labels
+	}
+
+	if n.options.DialogLabels == nil {
+		return nil
+	}
+
+	return n.options.DialogLabels(held.DeviceID)
 }
 
-// withhold notes that a print ended with no outcome while its printer was asking
-// something, so the start that follows can say what actually happened.
+// withhold notes that a print ended with no outcome, so the start that follows can
+// say what actually happened, and announces nothing.
+//
+// It keeps the file, the moment and the printer's running file: the print did not
+// end, the host closed a row under it.
 func (n *Notifier) withhold(held events.Event) {
 	at := n.options.Now()
 
@@ -524,42 +591,77 @@ func (n *Notifier) withhold(held events.Event) {
 	n.interrupted[held.DeviceID] = interruption{file: held.File, at: at}
 	n.mu.Unlock()
 
-	n.options.Logf("%s ended %q with no outcome while it is asking something; nothing is announced",
-		printer(held), held.File)
+	n.options.Logf("%s ended %q with no outcome; nothing is announced", printer(held), held.File)
 }
 
-// startLine is the line a print beginning earns: "resumed" when it is the same
-// print carrying on after an interruption that was already announced as a dialog,
-// and "started" otherwise.
-func (n *Notifier) startLine(held events.Event) string {
-	if n.take(held) {
-		return resumed(held)
-	}
+// forgotRunning and forgotStart are the words a suppressed start is logged with: one
+// line naming the printer and the file, and which of the two reasons silenced it.
+const (
+	forgotRunning = "the printer is already reported as running it"
+	forgotStart   = "the previous start was moments ago"
+)
 
-	return started(held)
-}
-
-// take answers whether this start is the continuation of a print that ended with no
-// outcome while the printer was asking, and forgets the note either way.
+// begin decides whether a print beginning is news, and answers the line it earns or
+// the reason it earns none.
 //
-// One start answers it: a print that did not come back is not going to, and a note
-// left behind would make every start of that printer look like a resumption. A
-// start with no file name is never a resumption, because the module cannot say
-// which file came back.
-func (n *Notifier) take(held events.Event) bool {
+// Three questions, in this order, because each is coarser than the one before it:
+//
+//  1. Is this the print that was interrupted? A dialog went up, the host closed the
+//     row, and the same file is running again. The print never stopped, so it reads
+//     as resumed rather than as a second print.
+//  2. Is this the file the printer is already reported as running? Then it is the
+//     same print still going, and a second "started" for it contradicts the first.
+//  3. Did this printer announce a start moments ago? Then a second file within two
+//     minutes is the job pointer flapping, not a print anybody queued.
+//
+// A start that survives all three is announced, and becomes what the next start is
+// measured against.
+func (n *Notifier) begin(held events.Event) (line, quiet string) {
 	now := n.options.Now()
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	kept, known := n.interrupted[held.DeviceID]
-	if !known {
-		return false
+	if kept, known := n.interrupted[held.DeviceID]; known {
+		// One start answers the note, whichever file it names: a print that did not
+		// come back is not going to, and a note left behind would make every later
+		// start of that printer look like a resumption.
+		delete(n.interrupted, held.DeviceID)
+
+		if now.Sub(kept.at) <= ResumeAfter && held.File != "" && held.File == kept.file {
+			n.startedAt[held.DeviceID] = now
+
+			return resumed(held), ""
+		}
 	}
 
-	delete(n.interrupted, held.DeviceID)
+	if running := n.running[held.DeviceID]; running != "" && running == held.File {
+		return "", forgotRunning
+	}
 
-	return now.Sub(kept.at) <= ResumeAfter && held.File != "" && held.File == kept.file
+	if last, known := n.startedAt[held.DeviceID]; known && now.Sub(last) < FlapWindow {
+		return "", forgotStart
+	}
+
+	n.running[held.DeviceID] = held.File
+	n.startedAt[held.DeviceID] = now
+
+	return started(held), ""
+}
+
+// forget clears what is known about a printer's print, once one has really ended.
+//
+// It is called for a finish, a failure and a cancellation, and never for a frame
+// that named no outcome: that one is usually the host bookkeeping a flap, and the
+// print it names is still the one running. Clearing the moment as well as the file
+// is deliberate — a print that really ended frees the printer, so the next start is
+// a new print however soon it comes, and a person restarting a print two minutes
+// after it finished is not a flap.
+func (n *Notifier) forget(held events.Event) {
+	n.mu.Lock()
+	delete(n.running, held.DeviceID)
+	delete(n.startedAt, held.DeviceID)
+	n.mu.Unlock()
 }
 
 // Counts is what the status route answers about this notifier.
@@ -600,11 +702,12 @@ func admits(volume, least string) bool {
 	}
 }
 
-// errorsOnly reports whether a settled print is one an "errors only" chat wants:
-// a failure or a print nobody can say the end of. A finished print and one
-// somebody cancelled are not errors.
+// errorsOnly reports whether a settled print is one an "errors only" chat wants: a
+// failure. A finished print and one somebody cancelled are not errors, and a print
+// that ended without an outcome is announced to nobody at all, so it is not asked
+// about here.
 func errorsOnly(held events.Event) bool {
-	return held.Outcome == events.OutcomeFailed || held.Outcome == events.OutcomeUnknown
+	return held.Outcome == events.OutcomeFailed
 }
 
 // buttons is what a notification carries: a door back into the board, and a
@@ -718,8 +821,13 @@ func resumed(held events.Event) string {
 	return line
 }
 
-// settled is the line a print ending earns. The outcome decides the verb, and
-// `unknown` gets its own sentence rather than the nearest of the other three.
+// settled is the line a print ending earns: one verb per outcome the platform
+// reports.
+//
+// A frame that named no outcome never reaches here — Announce withholds it — and a
+// word this build does not know is said as an end without being dressed up as a
+// question mark or as a failure. Only one of these sentences is ever about a print
+// ending, which is what makes the word wrong worth avoiding.
 func settled(held events.Event) string {
 	name := printer(held)
 	file := held.File
@@ -743,11 +851,9 @@ func settled(held events.Event) string {
 		return "✖ " + name + " · " + file + " · failed" + at(held) + machine(held)
 	case events.OutcomeCancelled:
 		return "✖ " + name + " · " + file + " · cancelled" + at(held)
-	case events.OutcomeUnknown:
-		return "? " + name + " · " + file + " · the print ended and the printer did not say how" + at(held)
 	}
 
-	return "? " + name + " · " + file + " · ended" + at(held)
+	return "• " + name + " · " + file + " · ended" + at(held)
 }
 
 // needsPerson is the line a printer that waits on a human earns.
@@ -756,9 +862,12 @@ func settled(held events.Event) string {
 // table: "needs you · the steel sheet isn't on the bed (13109) · Retry / Ignore /
 // Abort". A code the table does not carry keeps the machine's words when there are
 // any and gains Prusa's article for the number when there are not.
-func needsPerson(held events.Event) string {
+//
+// labels is what the message will show as buttons, decided before this is called so
+// the sentence and the keys cannot disagree.
+func needsPerson(held events.Event, labels []string) string {
 	if held.Dialog != nil {
-		return AttentionText(printer(held), held.Dialog.Code, dialogWords(held.Dialog), held.Dialog.Buttons)
+		return AttentionText(printer(held), held.Dialog.Code, dialogWords(held.Dialog), labels)
 	}
 
 	line := "⚠ " + printer(held) + " needs you"

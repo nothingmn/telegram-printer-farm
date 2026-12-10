@@ -127,10 +127,17 @@ func TestAStartedPrintIsOneMessageWithTwoButtons(t *testing.T) {
 	}
 }
 
-// TestAnUnknownEndIsNeverAFailure is the sentence the platform's `unknown` outcome
-// exists for: a power cut is not a failed print, and saying it failed is a claim
-// nobody made.
-func TestAnUnknownEndIsNeverAFailure(t *testing.T) {
+// TestAnUnknownEndIsAnnouncedNowhere: the platform's `unknown` outcome has no
+// message.
+//
+// It used to read "the print ended and the printer did not say how", on the argument
+// that a power cut is not a failure and saying so was the honest thing. On this farm
+// the frames mostly are not ends at all — a row per flap of the job pointer, every
+// one idle and none with a start or an end — so the honest thing is silence, and the
+// alarming sentence is gone with the message. What the settle leaves behind is a note
+// that lets the next start of the same file read as resumed; the tests in
+// attention_test.go hold that.
+func TestAnUnknownEndIsAnnouncedNowhere(t *testing.T) {
 	held := &poster{}
 	held2 := notifier(held, notify.Options{})
 
@@ -144,22 +151,21 @@ func TestAnUnknownEndIsNeverAFailure(t *testing.T) {
 		ProgressKnown: true,
 	})
 
-	messages := held.messages()
-
-	if len(messages) != 1 {
-		t.Fatalf("%d messages were sent, want 1", len(messages))
+	if messages := held.messages(); len(messages) != 0 {
+		t.Fatalf("a settle nobody could say the end of was announced: %q", messages[0].text)
 	}
 
-	if strings.Contains(messages[0].text, "failed") {
-		t.Fatalf("an unknown end was rendered as a failure: %q", messages[0].text)
-	}
+	// A frame that named no outcome at all is the same fact and earns the same
+	// silence: the fallback sentence that used to catch it is gone too.
+	held2.Announce(events.Event{
+		Kind:     events.JobSettled,
+		DeviceID: "abc",
+		Name:     "Hermes MK4",
+		File:     "milk-crate",
+	})
 
-	if !strings.Contains(messages[0].text, "the print ended and the printer did not say how") {
-		t.Fatalf("the message does not say what is known: %q", messages[0].text)
-	}
-
-	if !strings.Contains(messages[0].text, "63% done") {
-		t.Fatalf("the message lost the last progress: %q", messages[0].text)
+	if messages := held.messages(); len(messages) != 0 {
+		t.Fatalf("a settle with no outcome was announced: %q", messages[0].text)
 	}
 }
 
