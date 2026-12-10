@@ -38,6 +38,11 @@ type RepaintOptions struct {
 	Guard *Guard
 	// Control answers whether this module may operate a printer, and may be nil.
 	Control *Control
+	// Outstanding is what this process remembers about the verbs it has sent and the
+	// readings it took: the wait a card carries and whether a printer looks wedged. It
+	// is the same memory the handlers write, and nil is a repainter that watches
+	// nothing.
+	Outstanding *Outstanding
 	// Store is the module's own document, where a chat's alert volume and its
 	// mutes live. It may be nil, and then a repainted alerts screen shows this
 	// chat's defaults.
@@ -88,16 +93,17 @@ type RepaintOptions struct {
 // happen on the queue's goroutine and never on the poll's or on a subscription
 // callback's. This type only decides *when* to ask and *which* chats.
 type Repainter struct {
-	board    *Board
-	farm     Printers
-	guard    *Guard
-	control  *Control
-	store    *store.Store
-	farmName string
-	interval time.Duration
-	scan     time.Duration
-	now      func() time.Time
-	logf     func(format string, args ...any)
+	board       *Board
+	farm        Printers
+	guard       *Guard
+	control     *Control
+	outstanding *Outstanding
+	store       *store.Store
+	farmName    string
+	interval    time.Duration
+	scan        time.Duration
+	now         func() time.Time
+	logf        func(format string, args ...any)
 
 	wake chan struct{}
 
@@ -134,21 +140,22 @@ func NewRepainter(options RepaintOptions) *Repainter {
 	}
 
 	return &Repainter{
-		board:    options.Board,
-		farm:     options.Farm,
-		guard:    options.Guard,
-		control:  options.Control,
-		store:    options.Store,
-		farmName: options.FarmName,
-		interval: options.Interval,
-		scan:     options.Scan,
-		now:      options.Now,
-		logf:     options.Logf,
-		wake:     make(chan struct{}, 1),
-		dirty:    map[int64]uint64{},
-		painted:  map[int64]uint64{},
-		at:       map[int64]time.Time{},
-		known:    map[string]string{},
+		board:       options.Board,
+		farm:        options.Farm,
+		guard:       options.Guard,
+		control:     options.Control,
+		outstanding: options.Outstanding,
+		store:       options.Store,
+		farmName:    options.FarmName,
+		interval:    options.Interval,
+		scan:        options.Scan,
+		now:         options.Now,
+		logf:        options.Logf,
+		wake:        make(chan struct{}, 1),
+		dirty:       map[int64]uint64{},
+		painted:     map[int64]uint64{},
+		at:          map[int64]time.Time{},
+		known:       map[string]string{},
 	}
 }
 
@@ -318,6 +325,17 @@ func (r *Repainter) scanOnce() []string {
 	for _, snapshot := range snapshots {
 		row, _ := remember(recall, snapshot.ID)
 		held := readingFingerprint(snapshot, row, at)
+
+		// The wait line and the Reset key are decisions this process makes from its
+		// own memory, and both change without the reading changing: a wait expires,
+		// and a print that has stood still for a minute becomes one this card will
+		// offer a way out of. The scan is what records the reading they are judged
+		// against, and the fingerprint carries the answer so a repaint follows it.
+		if r.outstanding != nil {
+			facts := r.outstanding.Facts(snapshot, at)
+			held += fmt.Sprintf("|%s|%t", facts.Wait, facts.Stuck)
+		}
+
 		next[snapshot.ID] = held
 
 		before, known := r.known[snapshot.ID]
@@ -525,7 +543,14 @@ func (r *Repainter) page(ctx context.Context, chatID int64) (Page, error) {
 			controls = r.control.Of(ctx, snapshot.ID)
 		}
 
-		return CardPage(snapshot, device, r.guard, controls, r.now(), r.recall()), nil
+		at := r.now()
+
+		facts := Facts{}
+		if r.outstanding != nil {
+			facts = r.outstanding.Facts(snapshot, at)
+		}
+
+		return CardPage(snapshot, device, r.guard, controls, at, r.recall(), facts), nil
 
 	case store.ScreenFleet:
 		return FleetPage(r.farmName, snapshots, r.now(), r.recall()), nil

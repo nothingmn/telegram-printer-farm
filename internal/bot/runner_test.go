@@ -83,17 +83,18 @@ func newFixture(t *testing.T, batches ...[]telegram.Update) *fixture {
 	door := NewDoor(held.store, held.chat.Queue, held.sender, auth.Admins, auth.FarmChats, "Garage farm", t.Logf)
 
 	runner := NewRunner(RunnerOptions{Logf: t.Logf}, Wire{
-		Telegram:   asked,
-		Queue:      held.chat.Queue,
-		Client:     held.sender,
-		Registry:   registry,
-		Authorizer: auth,
-		Board:      held.chat.Board,
-		Farm:       held.farm,
-		Guard:      held.chat.Guard,
-		Door:       door,
-		FarmName:   "Garage farm",
-		Offsets:    held.store,
+		Telegram:    asked,
+		Queue:       held.chat.Queue,
+		Client:      held.sender,
+		Registry:    registry,
+		Authorizer:  auth,
+		Board:       held.chat.Board,
+		Farm:        held.farm,
+		Guard:       held.chat.Guard,
+		Door:        door,
+		Outstanding: held.chat.Outstanding,
+		FarmName:    "Garage farm",
+		Offsets:     held.store,
 	})
 
 	return &fixture{runner: runner, poller: asked, auth: auth, store: held.store, door: door, held: held}

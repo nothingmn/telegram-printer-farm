@@ -263,7 +263,7 @@ func TestTheCardSaysWhatThePrinterIsInTheMiddleOf(t *testing.T) {
 		AskedFilament: at().Add(-5 * time.Minute),
 	})
 
-	page := CardPage(snapshot, deviceRecord("abc", "BUSY"), nil, Controls{}, at(), recall)
+	page := CardPage(snapshot, deviceRecord("abc", "BUSY"), nil, Controls{}, at(), recall, Facts{})
 
 	for _, want := range []string{
 		"Hermes MK4 — busy",
@@ -278,7 +278,7 @@ func TestTheCardSaysWhatThePrinterIsInTheMiddleOf(t *testing.T) {
 	}
 
 	// A record with no state word and a reading with none either is still a word.
-	blank := CardPage(printer.Snapshot{ID: "abc", Name: "Hermes MK4", Connected: true}, deviceRecord("abc", ""), nil, Controls{}, at(), nil)
+	blank := CardPage(printer.Snapshot{ID: "abc", Name: "Hermes MK4", Connected: true}, deviceRecord("abc", ""), nil, Controls{}, at(), nil, Facts{})
 
 	if !strings.Contains(blank.Text, "Hermes MK4 — unknown") {
 		t.Fatalf("a card with nothing to say about its state reads %q", blank.Text)

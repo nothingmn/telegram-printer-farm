@@ -15,7 +15,7 @@ kind: sink
 # A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
 # reports at handshake as an exact string, so a prerelease suffix here installs
 # and then never starts. A beta is a GitHub pre-release, not a version here.
-version: 0.2.13
+version: 0.2.14
 license: MIT
 title: Telegram printer farm
 summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, and a print starting and ending — and pauses, resumes or stops a print once an administrator grants this module control of that printer.
@@ -77,9 +77,9 @@ needs:
 # The actions this module may take as itself, with nobody behind the call.
 #
 # `observe` is the fleet: device.list, device.get, device.jobs, device.job_history
-# and bus.subscribe. `operate` is the three verbs the card sends — pause_print,
-# resume_print and stop_print — and it is asked for because the code sends them,
-# not before. TestTheManifestAsksForOperateBecauseAVerbExists holds the two
+# and bus.subscribe. `operate` is the four verbs the card sends — pause_print,
+# resume_print, stop_print and reset_printer — and it is asked for because the code
+# sends them, not before. TestTheManifestAsksForOperateBecauseAVerbExists holds the two
 # together: a permission nothing consumes is a false statement in the one place an
 # operator reads before granting, and a verb sent without one is a module acting
 # outside its declaration.

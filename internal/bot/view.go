@@ -412,15 +412,24 @@ func fleetKeys(snapshots []printer.Snapshot) *telegram.InlineKeyboardMarkup {
 // The header always carries a state word, for the reason the fleet line does: a
 // card that ends its first line in a dash tells a person nothing about a machine
 // standing in the middle of a filament change. recall is what this module remembers
-// about the printer, and may be nil.
+// about the printer, and may be nil. facts is what the process remembers about the
+// commands it has sent to it: the wait it draws and whether a Reset is offered, both
+// of which are the caller's to work out and neither of which this function invents.
 func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, controls Controls,
-	at time.Time, recall Recall,
+	at time.Time, recall Recall, facts Facts,
 ) Page {
 	name := nameOf(snapshot)
 
 	header := name + " — " + cardState(snapshot, device)
 
 	lines := []string{header}
+
+	// The wait is the second line, because it is the answer to a press that has not
+	// landed yet: a card that said nothing about it looked like a press that did
+	// nothing, and the operator pressed again.
+	if facts.Wait != "" {
+		lines = append(lines, facts.Wait)
+	}
 
 	if detail := cardDetail(snapshot, at, recall); detail != "" {
 		lines = append(lines, detail)
@@ -441,7 +450,7 @@ func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, 
 	rows := make([][]telegram.InlineKeyboardButton, 0, 3)
 
 	if controls.Offers() {
-		rows = append(rows, cardActions(snapshot, device, guard))
+		rows = append(rows, cardActions(snapshot, device, guard, facts))
 	}
 
 	rows = append(rows, []telegram.InlineKeyboardButton{
@@ -547,7 +556,13 @@ func cardTemperatures(snapshot printer.Snapshot) string {
 }
 
 // cardActions is the row of controls, derived from the guard.
-func cardActions(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard) []telegram.InlineKeyboardButton {
+//
+// Reset is the one key the guard cannot answer for. The platform advertises
+// reset_printer and this build's state table does not carry it, so it is offered on
+// this module's own reading of a wedged machine instead — which is a narrower and a
+// later question than "does this state accept this verb", and is why the key is last
+// on the row.
+func cardActions(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, facts Facts) []telegram.InlineKeyboardButton {
 	code := Code(snapshot.ID)
 	state := stateOf(device)
 
@@ -563,6 +578,10 @@ func cardActions(snapshot printer.Snapshot, device deviceapi.Device, guard *Guar
 
 	if guard.AcceptsVerb(device.Capabilities, device.Driver, state, VerbStop) {
 		keys = append(keys, btn("Stop", "st:"+code))
+	}
+
+	if facts.Stuck && holds(device.Capabilities, VerbReset) {
+		keys = append(keys, btn("Reset", "rq:"+code))
 	}
 
 	return keys
@@ -611,6 +630,9 @@ func ConfirmPage(snapshot printer.Snapshot, device deviceapi.Device, nonce, verb
 	case VerbResume:
 		lines[0] = "Resume the print on " + nameOf(snapshot) + "?"
 		yes, no = "Resume it", "Leave it paused"
+	case VerbReset:
+		lines[0] = "Reset " + nameOf(snapshot) + "?"
+		yes, no = "Reset it", "Leave it"
 	default:
 		lines[0] = "Stop the print on " + nameOf(snapshot) + "?"
 	}
@@ -642,6 +664,10 @@ func ConfirmPage(snapshot printer.Snapshot, device deviceapi.Device, nonce, verb
 		lines = append(lines, "The nozzle stays hot and the part stays on the bed. Resuming picks it up again.")
 	case VerbResume:
 		lines = append(lines, "The print carries on from where it stopped.")
+	case VerbReset:
+		lines = append(lines, "This is for a printer whose firmware has stopped listening: it says it is "+
+			"printing while nothing on it moves. The print on the bed is lost, and so is the material "+
+			"already laid down. If the machine is still printing, nothing is sent.")
 	default:
 		lines = append(lines, "Stopping cannot be undone: the part on the bed is lost and the "+
 			"material already laid down with it.")
@@ -1215,6 +1241,10 @@ func HelpPage(farmName string, guard *Guard, stored bool, subject string) Page {
 		"Pause, Resume and Stop appear only when the printer declares the verb and the state " +
 			"it is in accepts it — the printer's own table decides, so a button that is not " +
 			"there is one the printer would refuse.",
+		"",
+		"Reset is the last resort, and it appears only on a printer that says it is printing " +
+			"while its printed time has stood still for a minute and its nozzle is not being held " +
+			"hot: a firmware that has stopped listening. It asks first, because the print is lost.",
 		"",
 		"Control is a second grant, written per printer. Installing this module gave it reading " +
 			"only: the platform will not hand a module the operator role on the organization, so " +

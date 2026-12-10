@@ -54,6 +54,11 @@ const (
 	// VerbStop stops a print and loses whatever is on the bed. The guard accepts
 	// it in PRINTING, PAUSED and ATTENTION.
 	VerbStop = "core.command.stop_print"
+	// VerbReset resets a printer: the way out of a firmware that has stopped
+	// listening. No state table this build holds carries it, and the platform
+	// advertises it as core.command.reset_printer, so the card offers it on this
+	// module's own reading of a wedged machine rather than on the guard.
+	VerbReset = "core.command.reset_printer"
 	// VerbDialogAction answers the question the machine is asking, by the button
 	// the person pressed and the dialog it belongs to. It is the one verb that
 	// takes arguments, and the device declares it as
@@ -154,6 +159,13 @@ type Chat struct {
 	// before the question existed. When it is here, a card whose printer this
 	// module may not operate shows no verbs at all.
 	Control *Control
+
+	// Outstanding is what this process remembers about the verbs it has sent and the
+	// readings it took around them, and may be nil: a handler then draws cards with
+	// no wait on them and offers no Reset, which is exactly what a process that has
+	// just started knows. It is the same memory the repainter reads, so a card and the
+	// wait behind it cannot disagree.
+	Outstanding *Outstanding
 
 	// Store is the module's own document, and may be nil on an instance the
 	// operator granted no writable directory.

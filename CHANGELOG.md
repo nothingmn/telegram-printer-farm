@@ -7,6 +7,32 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.14 - 2026-12-10
+
+### Fixed
+
+- A pause, resume or stop the printer has not acted on is now described by the state word the
+  printer is reporting, not by this module's doubt: `Resume sent · the printer still says PAUSED`,
+  and `Stop sent · the printer still says PRINTING. The print on the bed is lost.` A printer that
+  published no state word is said to have published none, and no word is invented for it.
+- The wait after a verb is five seconds rather than about one, so a printer that takes a moment to
+  write the state is seen instead of being declared silent. It still runs on the send queue and
+  still settles on the first read that shows a different word.
+- A command that has not landed stays visible on the card: `waiting for Hermes MK4 to stop…` sits
+  under the header while the printer still reports the word the verb was sent from, and goes as
+  soon as the word changes. It expires after five minutes, and a restart forgets it rather than
+  drawing a wait a new process cannot know about.
+
+### Added
+
+- A `Reset` key on a printer's card, for a firmware that has stopped listening. It is offered only
+  when the printer says `PRINTING`, its job carries a progress and a printed time, that printed
+  time has not moved across two readings at least a minute apart, and the nozzle target is zero or
+  unknown. It is an admin's key, takes the same `operate` grant as every other verb, asks before it
+  acts — naming the printer and that the print on the bed is lost — and sends
+  `core.command.reset_printer` with no arguments. A printer that no longer looks stuck when the
+  confirmation is pressed is refused, and nothing is sent.
+
 ## 0.2.13 - 2026-12-10
 
 ### Fixed

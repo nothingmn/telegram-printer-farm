@@ -43,6 +43,13 @@ const (
 	cbStopYes = "sy"
 	// cbStopNo goes back to the card: "sn".
 	cbStopNo = "sn"
+	// cbReset draws the confirmation for a wedged printer: "rq:<code>". It is an
+	// admin's act because the print on the bed is lost whatever the machine was
+	// doing, and a member already has Stop for that.
+	cbReset = "rq"
+	// cbResetYes confirms it: "ry:<nonce>". It carries its own word rather than
+	// reusing sy, so the press is answered as the admin act it is.
+	cbResetYes = "ry"
 	// cbMute mutes one printer in this chat: "mt:<code>".
 	cbMute = "mt"
 	// cbPerson shows one admitted person: "pm:<id>".
@@ -174,6 +181,10 @@ func (r *Runner) route(ctx context.Context, chat *Chat, verb, argument string) (
 		return "Doing it.", r.done(chat, func() error { return chat.ConfirmVerb(argument) })
 	case cbStopNo:
 		return "Nothing sent.", r.done(chat, func() error { return refresh(chat) })
+	case cbReset:
+		return "Read it before you press.", r.done(chat, func() error { return chat.AskReset(argument) })
+	case cbResetYes:
+		return "Doing it.", r.done(chat, func() error { return chat.ConfirmVerb(argument) })
 	case cbMute:
 		return "Muted.", r.done(chat, func() error { return mute(chat, argument) })
 	case cbVolume:
@@ -231,7 +242,7 @@ func (r *Runner) done(chat *Chat, run func() error) bool {
 // isAdminAction reports whether a payload is one only an admin may use.
 func isAdminAction(verb string) bool {
 	switch verb {
-	case cbPeople, cbPerson, cbRemove, cbLetIn, cbDeny, cbDialogAsk, cbDialogYes:
+	case cbPeople, cbPerson, cbRemove, cbLetIn, cbDeny, cbDialogAsk, cbDialogYes, cbReset, cbResetYes:
 		return true
 	}
 

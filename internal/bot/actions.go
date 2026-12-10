@@ -32,7 +32,7 @@ func (c *Chat) AskResume(code string) error { return c.ask(code, VerbResume) }
 // minted by this module, so a nonce naming anything else is one the module did not
 // write or has since stopped honouring.
 func confirmable(verb string) bool {
-	return verb == VerbPause || verb == VerbResume || verb == VerbStop
+	return verb == VerbPause || verb == VerbResume || verb == VerbStop || verb == VerbReset
 }
 
 // The bounded wait after a verb the host accepted.
@@ -41,33 +41,42 @@ func confirmable(verb string) bool {
 // it finishes what it is doing, writes the state and publishes it, and a module
 // that read the record once and drew it would show PRINTING and [Pause] for a
 // pause that had already been accepted — the operator's own defect, measured on
-// the live bot. So the record is read again a few times, a third of a second
-// apart, until the state word actually differs, and the card is drawn from that
-// read. The whole wait is under a second: the host gives a call into this module
-// ten, and a queue that slept longer would hold every other chat's message.
+// the live bot. So the record is read again, half a second apart, until the state
+// word actually differs, and the card is drawn from that read.
+//
+// The wait is five seconds rather than the one it used to be, and the operator's
+// own printer is why. A stop sent during a filament change was taken by the host and
+// the machine sat on PRINTING for minutes: a second of doubt caught a pause and told
+// him nothing about a stop, and the sentence the card drew blamed this module for a
+// printer that was deciding for itself. The host gives a call into this module ten
+// seconds, so five is inside the budget, and the wait stays on the send queue rather
+// than on the poll goroutine because a queue that slept longer would hold every other
+// chat's message.
 const (
-	// verbConfirmAttempts is how many times the record is read after the verb.
-	verbConfirmAttempts = 4
+	// verbConfirmWindow is the whole of the wait after a verb: ten gaps of half a
+	// second, which is five seconds spent between the press and the card.
+	verbConfirmWindow = 10 * verbConfirmGap
 
 	// verbConfirmGap is the wait between two of those reads.
-	verbConfirmGap = 300 * time.Millisecond
+	verbConfirmGap = 500 * time.Millisecond
 )
 
 // awaitState re-reads a printer's record until its state word differs from the one
 // a verb was sent in, and answers the freshest record it read and whether it saw
 // the change.
 //
-// The wait is bounded: at most verbConfirmAttempts reads, verbConfirmGap apart. A
-// printer that never moves on is painted as it was, with a sentence that says so —
-// the verb was accepted by the host and that is not the same thing as a state that
-// changed, and a card that claimed otherwise would be inventing a fact.
+// The wait is bounded: verbConfirmWindow, one read every verbConfirmGap. A printer
+// that never moves on is painted as it was, with a sentence naming the word it is
+// still reporting — the verb was accepted by the host and that is not the same thing
+// as a state that changed, and a card that claimed otherwise would be inventing a
+// fact.
 func (c *Chat) awaitState(ctx context.Context, deviceID, from string) (deviceapi.Device, bool) {
 	held, err := c.Farm.Record(ctx, deviceID)
 	if err != nil {
 		return held, false
 	}
 
-	for attempt := 1; attempt < verbConfirmAttempts; attempt++ {
+	for waited := time.Duration(0); waited < verbConfirmWindow; waited += verbConfirmGap {
 		if !sleep(ctx, verbConfirmGap) {
 			return held, false
 		}
@@ -120,6 +129,13 @@ func isDenied(err error) bool {
 // than a stop of the next job.
 func (c *Chat) AskStop(code string) error { return c.ask(code, VerbStop) }
 
+// AskReset draws the confirmation for the one verb that is not the state table's.
+//
+// A printer that advertises reset_printer and looks wedged is offered a way out of a
+// firmware that has stopped listening, and it asks first like every other verb —
+// because this is the one that gives up the print on the bed with nothing to resume.
+func (c *Chat) AskReset(code string) error { return c.ask(code, VerbReset) }
+
 // ask draws the confirmation for one verb, and sends nothing.
 //
 // Every verb the card offers goes through here, which is the rule the review asked
@@ -149,7 +165,17 @@ func (c *Chat) ask(code, verb string) error {
 
 		state := stateOf(device)
 
-		if !c.Guard.AcceptsVerb(device.Capabilities, device.Driver, state, verb) {
+		// Reset is offered on this process's own reading of a wedged machine rather
+		// than on the state table, which does not carry it: the platform advertises
+		// the verb, and what makes it safe to send is the print having stopped moving.
+		if verb == VerbReset {
+			if !c.resetStuck(snapshot, device) {
+				c.Logf("a reset for printer %s was not offered: it does not look stuck", snapshot.ID)
+
+				return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
+					"There is nothing to reset: the printer does not look stuck."), nil
+			}
+		} else if !c.Guard.AcceptsVerb(device.Capabilities, device.Driver, state, verb) {
 			reason := c.Guard.Why(device.Driver, state, device.Capabilities, verb)
 			c.Logf("a %s was not offered: printer %s: %s", shortVerb(verb), snapshot.ID, reason)
 
@@ -266,7 +292,18 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 
 		state := stateOf(device)
 
-		if !c.Guard.AcceptsVerb(device.Capabilities, device.Driver, state, verb) {
+		// The question a Reset confirmation answers is whether the printer still looks
+		// wedged, and it is asked again here rather than trusted from the card that drew
+		// the button — the same discipline as answering a dialog.
+		if verb == VerbReset && !c.resetStuck(snapshot, device) {
+			c.Logf("a confirmed reset was refused: printer %s no longer looks stuck", snapshot.ID)
+			c.ForgetNonce(nonce)
+
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
+				"The question changed on the printer: it no longer looks stuck, so nothing was sent."), nil
+		}
+
+		if verb != VerbReset && !c.Guard.AcceptsVerb(device.Capabilities, device.Driver, state, verb) {
 			reason := c.Guard.Why(device.Driver, state, device.Capabilities, verb)
 			c.Logf("a confirmed %s was refused: printer %s: %s", shortVerb(verb), snapshot.ID, reason)
 			c.ForgetNonce(nonce)
@@ -315,10 +352,20 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 
 		c.Logf("a %s was sent to printer %s from chat %d by user %d", shortVerb(verb), snapshot.ID, c.ChatID, c.User.ID)
 
+		// The verb is on its way and the printer has not been seen to act on it. That
+		// is written down per printer, so a card drawn again while the wait is running
+		// still says what is being waited for instead of looking like a press that did
+		// nothing.
+		c.Outstanding.Note(snapshot.ID, verb, state, c.Now)
+
 		// The printer moves a moment after the host takes the verb rather than in
 		// the same breath: what changes then is the state word, and the card is
 		// drawn from the state it has reached rather than the one it was sent from.
 		after, confirmed := c.awaitState(ctx, snapshot.ID, state)
+
+		if confirmed {
+			c.Outstanding.Done(snapshot.ID)
+		}
 
 		note := verbWord(verb) + " sent."
 		if verb == VerbStop {
@@ -329,10 +376,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 			c.Logf("the %s for printer %s was accepted and the printer still reports %q",
 				shortVerb(verb), snapshot.ID, state)
 
-			note = verbWord(verb) + " was sent, but the printer has not confirmed it yet."
-			if verb == VerbStop {
-				note = "Stop was sent, but the printer has not confirmed it yet: the print on the bed is lost."
-			}
+			note = notMovedNote(verb, after)
 		}
 
 		return c.cardWithNote(ctx, snapshot, after, c.permission(ctx, snapshot.ID), note), nil
@@ -386,13 +430,61 @@ func (c *Chat) ForgetNonce(nonce string) {
 func (c *Chat) cardWithNote(ctx context.Context, snapshot printer.Snapshot, device deviceapi.Device,
 	controls Controls, note string,
 ) Page {
-	page := CardPage(snapshot, device, c.Guard, controls, c.Now, recallOf(c.Doc()))
+	page := CardPage(snapshot, device, c.Guard, controls, c.Now, recallOf(c.Doc()), c.facts(snapshot))
 
 	if note != "" {
 		page.Text = note + "\n\n" + page.Text
 	}
 
 	return page
+}
+
+// notMovedNote is what a card says when the host took a verb and the printer went on
+// reporting the state it was sent from.
+//
+// It names the word the printer is reporting now rather than this module's doubt,
+// because the doubt is not this module's. The operator asked which side was at fault
+// when a stop sat on PRINTING for minutes: the answer was the printer, and "has not
+// confirmed it yet" read as a module that did not know what it had done. A printer
+// that published no word at all is said to have published none, rather than being
+// given one.
+func notMovedNote(verb string, after deviceapi.Device) string {
+	said := "the printer published no state word, so there is no telling whether it moved"
+	if word := strings.TrimSpace(stateOf(after)); word != "" {
+		said = "the printer still says " + word
+	}
+
+	note := verbWord(verb) + " sent · " + said
+
+	if verb == VerbStop {
+		note += ". The print on the bed is lost."
+	}
+
+	return note + "."
+}
+
+// resetStuck reports whether this card may offer [Reset]: the printer declares the
+// verb, and this process's own two readings say the machine is wedged.
+//
+// The capability is checked here as well as where the key is drawn, because a press
+// can arrive from a message drawn before the printer stopped declaring it, and a verb
+// a printer does not advertise is not one this module sends.
+func (c *Chat) resetStuck(snapshot printer.Snapshot, device deviceapi.Device) bool {
+	if !holds(device.Capabilities, VerbReset) {
+		return false
+	}
+
+	return c.facts(snapshot).Stuck
+}
+
+// facts is what this process remembers about one printer, in the shape a card needs
+// it, and empty on a handler built without that memory.
+func (c *Chat) facts(snapshot printer.Snapshot) Facts {
+	if c.Outstanding == nil {
+		return Facts{}
+	}
+
+	return c.Outstanding.Facts(snapshot, c.Now)
 }
 
 // gonePage is what a button for a printer that has left the farm answers with.
@@ -428,6 +520,8 @@ func verbWord(verb string) string {
 		return "Resume"
 	case VerbStop:
 		return "Stop"
+	case VerbReset:
+		return "Reset"
 	}
 
 	return fmt.Sprintf("%q", verb)

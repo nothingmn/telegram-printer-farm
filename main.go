@@ -83,7 +83,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.2.13")
+	release = extension.Version("0.2.14")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -262,25 +262,26 @@ func configure(_ context.Context, sent Settings, grants wirerpc.Grants) error {
 // app is one start: everything a running module holds, and the one call that ends
 // it.
 type app struct {
-	settings  Settings
-	store     *store.Store
-	feed      *printer.Feed
-	watch     *fleet.Watcher
-	events    *events.Watcher
-	hands     *fleet.Hands
-	client    *telegram.Client
-	queue     *telegram.Queue
-	runner    *bot.Runner
-	auth      *bot.Authorizer
-	guard     *bot.Guard
-	board     *bot.Board
-	door      *bot.Door
-	control   *bot.Control
-	profiles  *bot.Profile
-	repaint   *bot.Repainter
-	notifier  *notify.Notifier
-	registry  *bot.Registry
-	startedAt time.Time
+	settings    Settings
+	store       *store.Store
+	feed        *printer.Feed
+	watch       *fleet.Watcher
+	events      *events.Watcher
+	hands       *fleet.Hands
+	client      *telegram.Client
+	queue       *telegram.Queue
+	runner      *bot.Runner
+	auth        *bot.Authorizer
+	guard       *bot.Guard
+	board       *bot.Board
+	door        *bot.Door
+	control     *bot.Control
+	outstanding *bot.Outstanding
+	profiles    *bot.Profile
+	repaint     *bot.Repainter
+	notifier    *notify.Notifier
+	registry    *bot.Registry
+	startedAt   time.Time
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -374,6 +375,12 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		next.queue = telegram.NewQueue(next.client, telegram.QueueOptions{Logf: logf})
 		next.board = bot.NewBoard(next.store, next.queue, next.client, logf)
 
+		// What this process remembers about the verbs it has sent: the wait a card
+		// carries until the printer's own word moves, and, from two readings, whether a
+		// machine looks wedged. It is process-local on purpose — a restart says nothing
+		// rather than drawing a wait it cannot know — so nothing here is persisted.
+		next.outstanding = bot.NewOutstanding()
+
 		// What Telegram says about the people the bot answers: an update carries it,
 		// and one getChat fills in anybody whose profile the store never learned.
 		// Both are best effort and neither may fail a command.
@@ -389,13 +396,14 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		// follows the printer it shows, one edit a second at most and no call at
 		// all when the picture has not moved.
 		next.repaint = bot.NewRepainter(bot.RepaintOptions{
-			Board:    next.board,
-			Farm:     next.hands,
-			Guard:    next.guard,
-			Control:  next.control,
-			Store:    next.store,
-			FarmName: sent.FarmName,
-			Logf:     logf,
+			Board:       next.board,
+			Farm:        next.hands,
+			Guard:       next.guard,
+			Control:     next.control,
+			Outstanding: next.outstanding,
+			Store:       next.store,
+			FarmName:    sent.FarmName,
+			Logf:        logf,
 		})
 
 		next.registry = &bot.Registry{}
@@ -409,19 +417,20 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			next.auth.FarmChats, sent.FarmName, logf)
 
 		next.runner = bot.NewRunner(bot.RunnerOptions{Logf: logf}, bot.Wire{
-			Telegram:   next.client,
-			Queue:      next.queue,
-			Client:     next.client,
-			Registry:   next.registry,
-			Authorizer: next.auth,
-			Board:      next.board,
-			Farm:       next.hands,
-			Guard:      next.guard,
-			Door:       next.door,
-			Control:    next.control,
-			Profiles:   next.profiles,
-			FarmName:   sent.FarmName,
-			Offsets:    next.store,
+			Telegram:    next.client,
+			Queue:       next.queue,
+			Client:      next.client,
+			Registry:    next.registry,
+			Authorizer:  next.auth,
+			Board:       next.board,
+			Farm:        next.hands,
+			Guard:       next.guard,
+			Door:        next.door,
+			Control:     next.control,
+			Profiles:    next.profiles,
+			Outstanding: next.outstanding,
+			FarmName:    sent.FarmName,
+			Offsets:     next.store,
 		})
 	} else {
 		logf("no bot_token is set: the Telegram half is off and only the routes answer. Set bot_token on the settings page to switch it on")

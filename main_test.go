@@ -629,7 +629,7 @@ func TestTheManifestAsksForOperateBecauseAVerbExists(t *testing.T) {
 	manifest := manifestText(t)
 
 	if !strings.Contains(manifest, "- operate") {
-		t.Fatal("module.yaml does not ask for operate, and this module sends pause_print, resume_print and stop_print")
+		t.Fatal("module.yaml does not ask for operate, and this module sends pause_print, resume_print, stop_print and reset_printer")
 	}
 
 	if !strings.Contains(manifest, "- observe") {

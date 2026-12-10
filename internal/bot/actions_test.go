@@ -547,10 +547,14 @@ func TestTheCardFlipsAsSoonAsThePrinterAcknowledges(t *testing.T) {
 	}
 }
 
-// TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone is the other half: the host
-// accepted it and the printer is still reporting the state it was in, so the card
-// says that rather than claiming a pause that nothing has confirmed.
-func TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone(t *testing.T) {
+// TestAVerbThePrinterHasNotAcknowledgedNamesTheWordItIsStillSaying is the wording the
+// operator asked for after a stop of his sat on PRINTING for minutes: the card named
+// this module's doubt ("has not confirmed it yet") about an act the host had taken,
+// when the fact was the printer's own word and the fault was the printer's.
+//
+// The wait is five seconds now, so this test also holds the ceiling: the host gives a
+// call into this module ten, and a card that took longer would hold up the chat.
+func TestAVerbThePrinterHasNotAcknowledgedNamesTheWordItIsStillSaying(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
 
@@ -564,9 +568,7 @@ func TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone(t *testing.T) {
 		t.Fatalf("confirm: %v", err)
 	}
 
-	// The wait is bounded and short: four reads a third of a second apart, well
-	// inside the ten seconds the host gives a call into this module.
-	if waited := time.Since(started); waited > 3*time.Second {
+	if waited := time.Since(started); waited > 8*time.Second {
 		t.Fatalf("the card waited %s for a printer that never answered", waited)
 	}
 
@@ -576,22 +578,29 @@ func TestAVerbThePrinterHasNotAcknowledgedIsNotCalledDone(t *testing.T) {
 
 	text, keys := h.shownIn(t, h.chat.ChatID)
 
-	if !strings.Contains(text, "Pause was sent, but the printer has not confirmed it yet.") {
-		t.Fatalf("the card claims more than the printer said:\n%s", text)
+	if !strings.Contains(text, "Pause sent · the printer still says PRINTING") {
+		t.Fatalf("the card does not name the word the printer is reporting:\n%s", text)
 	}
 
-	if strings.Contains(text, "Pause sent.") && !strings.Contains(text, "not confirmed") {
-		t.Fatalf("the card says the pause happened:\n%s", text)
+	if strings.Contains(text, "not confirmed") {
+		t.Fatalf("the card blames this module for what the printer is doing:\n%s", text)
 	}
 
 	if !strings.Contains(text, "printing") || !contains(labels(keys), "Pause") {
 		t.Fatalf("the card was not drawn from the state the printer is still in:\n%s\n%v", text, labels(keys))
 	}
+
+	// The command has not landed, so the card says what it is waiting for.
+	if !strings.Contains(text, "waiting for Hermes MK4 to pause…") {
+		t.Fatalf("the card does not say what is outstanding:\n%s", text)
+	}
 }
 
-// TestAStopThatIsNotAcknowledgedSaysSoToo is the same rule on the destructive
-// verb, where claiming an outcome nobody confirmed is worst.
-func TestAStopThatIsNotAcknowledgedSaysSoToo(t *testing.T) {
+// TestAStopThatIsNotAcknowledgedNamesPrintingAndKeepsTheCost is the same rule on the
+// destructive verb, where claiming an outcome nobody confirmed is worst — and where
+// the cost has to survive the rewording, because the print on the bed is gone whether
+// or not the machine has noticed.
+func TestAStopThatIsNotAcknowledgedNamesPrintingAndKeepsTheCost(t *testing.T) {
 	h := newHarness(t)
 	h.withPrinter("abc", "PRINTING", pauseCaps...)
 	h.farm.jobs["abc"] = jobsWith("job-1")
@@ -615,7 +624,11 @@ func TestAStopThatIsNotAcknowledgedSaysSoToo(t *testing.T) {
 
 	text, _ := h.shownIn(t, h.chat.ChatID)
 
-	if !strings.Contains(text, "Stop was sent, but the printer has not confirmed it yet") {
-		t.Fatalf("the card claims the print is stopped when nothing said so:\n%s", text)
+	if !strings.Contains(text, "Stop sent · the printer still says PRINTING. The print on the bed is lost.") {
+		t.Fatalf("the card does not name the printer's own word and the cost:\n%s", text)
+	}
+
+	if strings.Contains(text, "not confirmed") {
+		t.Fatalf("the card blames this module for what the printer is doing:\n%s", text)
 	}
 }

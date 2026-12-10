@@ -234,6 +234,15 @@ func (f *farm) Record(_ context.Context, id string) (deviceapi.Device, error) {
 	return device, nil
 }
 
+// readsOf is how many times one printer's record has been read, which is how a test
+// says the wait settled on the read that moved rather than carrying on.
+func (f *farm) readsOf(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.readFor[id]
+}
+
 // readCount is how many records this farm has answered, which is how a test says
 // that a call made no host read at all.
 func (f *farm) readCount() int {
@@ -495,19 +504,20 @@ func newHarness(t *testing.T) *harness {
 
 	return &harness{
 		chat: &Chat{
-			ChatID:    -100,
-			MessageID: 5,
-			User:      telegram.User{ID: 2, FirstName: "Dana"},
-			FarmName:  "Garage farm",
-			Farm:      held,
-			Queue:     queue,
-			Client:    recorder,
-			Guard:     guard,
-			Board:     board,
-			Pendings:  NewPendings(),
-			Store:     stored,
-			Now:       now,
-			Logf:      written.logf,
+			ChatID:      -100,
+			MessageID:   5,
+			User:        telegram.User{ID: 2, FirstName: "Dana"},
+			FarmName:    "Garage farm",
+			Farm:        held,
+			Queue:       queue,
+			Client:      recorder,
+			Guard:       guard,
+			Board:       board,
+			Pendings:    NewPendings(),
+			Outstanding: NewOutstanding(),
+			Store:       stored,
+			Now:         now,
+			Logf:        written.logf,
 		},
 		sender: recorder,
 		farm:   held,
@@ -535,14 +545,15 @@ func (h *harness) withControl() *access {
 // the harness's own clock so a test paints without waiting.
 func (h *harness) repainter() *Repainter {
 	return NewRepainter(RepaintOptions{
-		Board:    h.chat.Board,
-		Farm:     h.farm,
-		Guard:    h.chat.Guard,
-		Control:  h.control,
-		Store:    h.store,
-		FarmName: h.chat.FarmName,
-		Now:      h.clock.now,
-		Logf:     h.logs.logf,
+		Board:       h.chat.Board,
+		Farm:        h.farm,
+		Guard:       h.chat.Guard,
+		Control:     h.control,
+		Outstanding: h.chat.Outstanding,
+		Store:       h.store,
+		FarmName:    h.chat.FarmName,
+		Now:         h.clock.now,
+		Logf:        h.logs.logf,
 	})
 }
 

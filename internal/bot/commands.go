@@ -198,7 +198,7 @@ func card(chat *Chat, code string) error {
 		}
 
 		return CardPage(snapshot, device, chat.Guard, chat.permission(ctx, snapshot.ID),
-			chat.Now, recallOf(chat.Doc())), nil
+			chat.Now, recallOf(chat.Doc()), chat.facts(snapshot)), nil
 	})
 }
 

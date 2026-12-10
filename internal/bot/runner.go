@@ -82,8 +82,12 @@ type Wire struct {
 	Door       *Door
 	Control    *Control
 	Profiles   *Profile
-	FarmName   string
-	Offsets    Offsets
+	// Outstanding is what this process remembers about the verbs it has sent, shared
+	// with the repainter so that a card and the wait behind it are one memory. It may
+	// be nil, and a runner built without one draws cards that wait for nothing.
+	Outstanding *Outstanding
+	FarmName    string
+	Offsets     Offsets
 }
 
 // Health is what the status route says about the conversation.
@@ -119,22 +123,23 @@ type Health struct {
 // repeated "stop" are both wrong, but only one of them can be detected, so this is
 // the one that is: at-least-once with a dedupe, never at-most-once by accident.
 type Runner struct {
-	telegram Telegram
-	queue    Queue
-	client   Sender
-	registry *Registry
-	auth     *Authorizer
-	board    *Board
-	farm     Printers
-	guard    *Guard
-	door     *Door
-	control  *Control
-	profiles *Profile
-	pendings *Pendings
-	farmName string
-	offsets  Offsets
-	now      func() time.Time
-	logf     func(format string, args ...any)
+	telegram    Telegram
+	queue       Queue
+	client      Sender
+	registry    *Registry
+	auth        *Authorizer
+	board       *Board
+	farm        Printers
+	guard       *Guard
+	door        *Door
+	control     *Control
+	profiles    *Profile
+	pendings    *Pendings
+	outstanding *Outstanding
+	farmName    string
+	offsets     Offsets
+	now         func() time.Time
+	logf        func(format string, args ...any)
 
 	pollTimeout int
 	limit       int
@@ -181,6 +186,7 @@ func NewRunner(options RunnerOptions, wire Wire) *Runner {
 		control:     wire.Control,
 		profiles:    wire.Profiles,
 		pendings:    NewPendings(),
+		outstanding: wire.Outstanding,
 		farmName:    wire.FarmName,
 		offsets:     wire.Offsets,
 		now:         options.Now,
@@ -406,23 +412,24 @@ func (r *Runner) bindChat(chat telegram.Chat) {
 // chatOf builds the context one message is answered in.
 func (r *Runner) chatOf(chatID, messageID int64, user telegram.User, args []string) *Chat {
 	return &Chat{
-		ChatID:    chatID,
-		MessageID: messageID,
-		User:      user,
-		Args:      args,
-		FarmName:  r.farmName,
-		Farm:      r.farm,
-		Queue:     r.queue,
-		Client:    r.client,
-		Guard:     r.guard,
-		Board:     r.board,
-		Door:      r.door,
-		Control:   r.control,
-		Profiles:  r.profiles,
-		Pendings:  r.pendings,
-		Store:     r.store(),
-		Now:       r.now().UTC(),
-		Logf:      r.logf,
+		ChatID:      chatID,
+		MessageID:   messageID,
+		User:        user,
+		Args:        args,
+		FarmName:    r.farmName,
+		Farm:        r.farm,
+		Queue:       r.queue,
+		Client:      r.client,
+		Guard:       r.guard,
+		Board:       r.board,
+		Door:        r.door,
+		Control:     r.control,
+		Profiles:    r.profiles,
+		Pendings:    r.pendings,
+		Outstanding: r.outstanding,
+		Store:       r.store(),
+		Now:         r.now().UTC(),
+		Logf:        r.logf,
 	}
 }
 

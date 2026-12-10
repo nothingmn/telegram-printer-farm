@@ -40,7 +40,7 @@ func TestTheCardOffersOnlyWhatTheStateAccepts(t *testing.T) {
 	for _, held := range cases {
 		t.Run(held.state+"/"+strings.Join(held.caps, ","), func(t *testing.T) {
 			page := CardPage(snapshotOf("abc", held.state, true), deviceRecord("abc", held.state, held.caps...), guard, Controls{},
-				time.Now(), nil)
+				time.Now(), nil, Facts{})
 
 			got := labels(page.Keys)
 
@@ -130,7 +130,7 @@ func TestEveryButtonCarriesAShortIDAndNeverAName(t *testing.T) {
 	pages := []Page{
 		MenuPage("Garage farm"),
 		FleetPage("Garage farm", []printer.Snapshot{long}, time.Now(), nil),
-		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}, time.Now(), nil),
+		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}, time.Now(), nil, Facts{}),
 		ConfirmPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), "abcdefgh", VerbStop),
 		JobsPage(nil, time.Now()),
 		AlertsPage("Garage farm", []printer.Snapshot{waiting}, store.VolumeAll, nil),
