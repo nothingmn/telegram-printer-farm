@@ -101,6 +101,34 @@ func Help(code string) string {
 	return HelpPrefix + strings.TrimSpace(code)
 }
 
+// filament is the faults whose question is about the filament the machine has or has
+// not got: the one that is stuck, the one that is missing, the one that is not what
+// the G-code asks for, and the one it found where it expected none.
+//
+// They are here rather than in the table above because the table answers what a fault
+// reads as, and this answers what its answer does: on an MK4 the question offers
+// "Change", "Ok" and "Abort", and only the first of them begins a change of filament.
+// A module that watched the button alone would never see one on the machine that
+// raises these, because the button says only "Change".
+var filament = map[string]bool{
+	"101": true,
+	"804": true,
+	"805": true,
+	"806": true,
+}
+
+// AsksForFilament reports whether a code's question is about filament — whether
+// answering it means unloading, loading or swapping what is in the machine — and
+// false for a code this build does not carry.
+func AsksForFilament(code string) bool {
+	suffix, known := Suffix(code)
+	if !known {
+		return false
+	}
+
+	return filament[suffix]
+}
+
 // Sentence is the whole thing a person reads about one attention code: what it
 // means, the number itself so it can be looked up or quoted to support, the buttons
 // the machine is offering, and the article when the meaning is not in this table.

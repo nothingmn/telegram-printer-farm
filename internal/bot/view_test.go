@@ -39,7 +39,8 @@ func TestTheCardOffersOnlyWhatTheStateAccepts(t *testing.T) {
 
 	for _, held := range cases {
 		t.Run(held.state+"/"+strings.Join(held.caps, ","), func(t *testing.T) {
-			page := CardPage(snapshotOf("abc", held.state, true), deviceRecord("abc", held.state, held.caps...), guard, Controls{})
+			page := CardPage(snapshotOf("abc", held.state, true), deviceRecord("abc", held.state, held.caps...), guard, Controls{},
+				time.Now(), nil)
 
 			got := labels(page.Keys)
 
@@ -74,7 +75,7 @@ func TestAFleetLineSaysNotReportingRatherThanAStaleProgress(t *testing.T) {
 	stale.Job.Live = false
 	stale.Age = 2 * time.Hour
 
-	page := FleetPage("Garage farm", []printer.Snapshot{stale}, time.Now())
+	page := FleetPage("Garage farm", []printer.Snapshot{stale}, time.Now(), nil)
 
 	if !strings.Contains(page.Text, "not reporting (2h)") {
 		t.Fatalf("the fleet line reads %q", page.Text)
@@ -87,7 +88,7 @@ func TestAFleetLineSaysNotReportingRatherThanAStaleProgress(t *testing.T) {
 
 // TestAFleetLineSaysWhatALivePrinterIsDoing is the other half.
 func TestAFleetLineSaysWhatALivePrinterIsDoing(t *testing.T) {
-	page := FleetPage("Garage farm", []printer.Snapshot{snapshotOf("abc", "PRINTING", true)}, time.Now())
+	page := FleetPage("Garage farm", []printer.Snapshot{snapshotOf("abc", "PRINTING", true)}, time.Now(), nil)
 
 	for _, want := range []string{"Hermes MK4", "printing 47%", "1h 12m left"} {
 		if !strings.Contains(page.Text, want) {
@@ -128,8 +129,8 @@ func TestEveryButtonCarriesAShortIDAndNeverAName(t *testing.T) {
 
 	pages := []Page{
 		MenuPage("Garage farm"),
-		FleetPage("Garage farm", []printer.Snapshot{long}, time.Now()),
-		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}),
+		FleetPage("Garage farm", []printer.Snapshot{long}, time.Now(), nil),
+		CardPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), guard, Controls{}, time.Now(), nil),
 		ConfirmPage(long, deviceRecord(long.ID, "PRINTING", VerbPause, VerbStop), "abcdefgh", VerbStop),
 		JobsPage(nil, time.Now()),
 		AlertsPage("Garage farm", []printer.Snapshot{waiting}, store.VolumeAll, nil),
@@ -175,7 +176,7 @@ func TestTheFleetKeyboardIsTwoNamesToARow(t *testing.T) {
 	three := snapshotOf("c", "IDLE", true)
 	three.Name = "XL farm"
 
-	page := FleetPage("Garage farm", []printer.Snapshot{one, two, three}, time.Now())
+	page := FleetPage("Garage farm", []printer.Snapshot{one, two, three}, time.Now(), nil)
 
 	if page.Keys == nil {
 		t.Fatal("the fleet has no keyboard")

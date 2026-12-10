@@ -244,3 +244,14 @@ line for a print that ended with no outcome — which was covered by `outcome`.
 | what | why | held by |
 |---|---|---|
 | the confirmation draws `Confirm LABEL` and `Cancel`, one row | three buttons where two carried the same answer put a machine's "Abort" beside "Confirm", reading as aborting the print rather than sending the machine's Abort | `TestADialogPressDrawsAConfirmationAndSendsNothing` (asserts one row, the label inside Confirm, Cancel carrying dn) |
+
+## 0.2.13 — the state word stays on the line
+
+| what | why | held by |
+|---|---|---|
+| every printer line opens with the state word the machine published, and "unknown" when it published none | during a filament change the tree carries `BUSY` and no `/job` path at all, so a line made of a job said nothing a person could read as anything but "still printing" | `TestABusyPrinterWithNoJobSaysSoWithWhatItMeasured` (proved to bite: with the measured detail dropped it reports "the line reads \"Hermes MK4 — BUSY\" and does not say \"nozzle 240/240 C\""), `TestAPrinterThatPublishedNoWordSaysUnknown` |
+| the print each printer was last seen running is kept in the module's own store and drawn for half an hour | a machine standing between prints has nothing in its tree to say which one, and a restart in the middle of a change is when that matters most | `TestAPrintRememberedHalfAnHourAgoIsNotDrawn` (proved to bite: without the window it draws "last print fence.gcode at 62%, seen 31m ago"), `TestALineDrawsThePrintAPrinterWasStandingBetween`, `TestARememberedPrintSurvivesAReopen` |
+| "changing filament" is drawn only from the module's own record of a button whose label and fault both name a change of filament | `BUSY` covers heating, levelling and calibration, so anything said about *why* has to come from the module's own act and not from the word | `TestAChangeOfFilamentIsWrittenDownOnlyWhereTheQuestionIsAboutFilament`, `TestTheModuleWritesDownTheChangeItAskedFor`, `TestAFilamentChangeIsDrawnOnlyWhenThisModuleAskedForOne` |
+| a line is held to 120 characters by dropping detail from its end | a wrapped board is a board nobody reads down, and dropping from the front would take the state word with it | `TestALineIsHeldToItsWidthAndKeepsItsStateWord` |
+| a printer dropping into `BUSY` with no job repaints within one pass | the defect was a board that only redrew when a job moved | `TestAPrinterDroppingIntoBusyRepaintsTheBoardWithinOneTick` |
+| the schema 4 upgrade adds an empty memory and keeps everything a version 3 document holds | a module that has just been upgraded has seen nothing printing, and a row invented there would be a job nobody printed | `TestAVersionThreeDocumentIsUpgraded` |

@@ -491,3 +491,142 @@ func TestTheOutboxIsCapped(t *testing.T) {
 		t.Fatalf("the oldest row kept reads %q, want the sixth written", doc.Outbox[0].ID)
 	}
 }
+
+// TestAVersionThreeDocumentIsUpgraded is the upgrade a live 0.2.12 install takes: a
+// document with chats, people, views, what was announced and the outbox. Every one of
+// them has to arrive on the other side, and the memory is the only thing that is new
+// and empty — a module that has just been upgraded has not seen anything printing, and
+// a row invented here would be a job nobody printed.
+func TestAVersionThreeDocumentIsUpgraded(t *testing.T) {
+	raw := []byte(`{
+  "schema_version": 3,
+  "seeded": true,
+  "chats": [{"id": -1001234, "title": "the garage", "kind": "group", "added_at": "2026-11-27T10:00:00Z"}],
+  "people": [
+    {"id": 42, "name": "Robin", "username": "robin", "role": "admin", "added_at": "2026-11-27T10:00:00Z"},
+    {"id": 43, "name": "Sam", "role": "member", "added_by": 42, "added_at": "2026-11-28T09:00:00Z"}
+  ],
+  "views": [{"chat_id": -1001234, "message_id": 987, "screen": "card", "device": "0ddba11c", "edited_at": "2026-12-01T09:00:00Z"}],
+  "announced": [{"device_id": "0ddba11c", "job_id": "j-1", "kind": "job.settled", "at": "2026-12-02T15:15:44Z"}],
+  "updates": {"next_offset": 501, "last_handled": 500},
+  "outbox": [{"id": "row-1", "chat_id": 502225909, "text": "\u2714 Hermes MK4 finished", "kind": "job.settled", "job_id": "job-7", "created_at": "2026-12-02T15:15:46Z"}],
+  "cursor": "cursor-7"
+}`)
+
+	doc, err := store.Decode(raw)
+	if err != nil {
+		t.Fatalf("a version 3 document was refused: %v", err)
+	}
+
+	if doc.SchemaVersion != store.Version {
+		t.Fatalf("the upgrade left schema version %d, want %d", doc.SchemaVersion, store.Version)
+	}
+
+	if len(doc.Memory) != 0 {
+		t.Fatalf("the upgrade wrote %d memory rows into a document that had none", len(doc.Memory))
+	}
+
+	if !doc.ChatAllowed(-1001234) || !doc.IsAdmin(42) || !doc.Allowed(43) {
+		t.Fatalf("the people and chats came through as %+v and %+v", doc.Chats, doc.People)
+	}
+
+	view, ok := doc.ViewFor(-1001234)
+	if !ok || view.MessageID != 987 || view.Screen != store.ScreenCard || view.Device != "0ddba11c" {
+		t.Fatalf("the chat's screen came through as %+v", view)
+	}
+
+	if !doc.WasAnnounced("0ddba11c", "j-1", "job.settled") {
+		t.Fatal("what had already been announced was lost, so a restart would announce it again")
+	}
+
+	if len(doc.Outbox) != 1 || doc.Outbox[0].ID != "row-1" || doc.Outbox[0].JobID != "job-7" {
+		t.Fatalf("the outbox came through as %+v", doc.Outbox)
+	}
+
+	if doc.Updates.Next != 501 || doc.Updates.Last != 500 || doc.Cursor != "cursor-7" {
+		t.Fatalf("the offsets and the cursor came through as %+v and %q", doc.Updates, doc.Cursor)
+	}
+}
+
+// TestARememberedPrintSurvivesAReopen is why the memory is in the document and not in
+// a field: a restart in the middle of a filament change is exactly when the line has
+// nothing else to say, and the print it is standing between has to still be there.
+//
+// It also holds the two writes together. The filament ask is a second write to the
+// same row, and it must not cost the print the row already describes.
+func TestARememberedPrintSurvivesAReopen(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	at := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	whole := 62.0
+
+	err = first.Update(func(doc *store.Document) error {
+		doc.SetMemory([]store.Memory{{
+			DeviceID: "0ddba11c",
+			File:     "fence.gcode",
+			Progress: &whole,
+			Printing: 4320,
+			SeenAt:   at,
+		}})
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("remember the print: %v", err)
+	}
+
+	second, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+
+	row, known := second.Doc().MemoryFor("0ddba11c")
+	if !known {
+		t.Fatal("the remembered print did not survive the reopen")
+	}
+
+	if row.File != "fence.gcode" || row.Progress == nil || *row.Progress != whole ||
+		row.Printing != 4320 || !row.SeenAt.Equal(at) {
+		t.Fatalf("the row reads %+v after the reopen", row)
+	}
+
+	if _, known := second.Doc().MemoryFor("another"); known {
+		t.Fatal("a printer with no row answered one")
+	}
+
+	asked := at.Add(3 * time.Minute)
+
+	err = second.Update(func(doc *store.Document) error {
+		doc.NoteFilamentAsked("0ddba11c", asked)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("note the filament ask: %v", err)
+	}
+
+	row, _ = second.Doc().MemoryFor("0ddba11c")
+	if row.File != "fence.gcode" || !row.AskedFilament.Equal(asked) {
+		t.Fatalf("the filament ask cost the row its print: %+v", row)
+	}
+
+	// A printer no print has been seen on still gets a row for the ask: the machine in
+	// a change nobody has yet watched printing is the one whose line needs it.
+	err = second.Update(func(doc *store.Document) error {
+		doc.NoteFilamentAsked("fresh", asked)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("note the filament ask for a new printer: %v", err)
+	}
+
+	if row, known := second.Doc().MemoryFor("fresh"); !known || !row.AskedFilament.Equal(asked) || row.File != "" {
+		t.Fatalf("the row for a printer in a change reads %+v", row)
+	}
+}

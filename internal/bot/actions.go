@@ -98,7 +98,7 @@ func (c *Chat) denied(ctx context.Context, snapshot printer.Snapshot, device dev
 	c.Logf("a %s for printer %s was refused for want of the operate class; the permission is "+
 		"asked about again", shortVerb(verb), snapshot.ID)
 
-	return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+	return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 		"The server refused it: this bot may read this printer and not control it."), nil
 }
 
@@ -135,7 +135,7 @@ func (c *Chat) ask(code, verb string) error {
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"The printer's record could not be read, so nothing can be confirmed."), nil
 		}
 
@@ -143,7 +143,7 @@ func (c *Chat) ask(code, verb string) error {
 			c.Logf("a %s for printer %s was not offered: this module may not operate it",
 				shortVerb(verb), snapshot.ID)
 
-			return cardWithNote(snapshot, device, c.Guard, controls,
+			return c.cardWithNote(ctx, snapshot, device, controls,
 				"There is nothing to confirm: this bot may read this printer and not control it."), nil
 		}
 
@@ -153,13 +153,13 @@ func (c *Chat) ask(code, verb string) error {
 			reason := c.Guard.Why(device.Driver, state, device.Capabilities, verb)
 			c.Logf("a %s was not offered: printer %s: %s", shortVerb(verb), snapshot.ID, reason)
 
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"There is nothing to "+verbInSentence(verb)+": "+reason), nil
 		}
 
 		jobs, err := c.Farm.Jobs(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"The print on the printer could not be read, so nothing can be confirmed."), nil
 		}
 
@@ -181,7 +181,7 @@ func (c *Chat) ask(code, verb string) error {
 			return inner
 		})
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"A confirmation could not be prepared, so nothing was sent."), nil
 		}
 
@@ -251,7 +251,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"The printer's record could not be read, so nothing was sent."), nil
 		}
 
@@ -260,7 +260,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 				shortVerb(verb), snapshot.ID)
 			c.ForgetNonce(nonce)
 
-			return cardWithNote(snapshot, device, c.Guard, controls,
+			return c.cardWithNote(ctx, snapshot, device, controls,
 				"Nothing was sent: this bot may read this printer and not control it."), nil
 		}
 
@@ -271,13 +271,13 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 			c.Logf("a confirmed %s was refused: printer %s: %s", shortVerb(verb), snapshot.ID, reason)
 			c.ForgetNonce(nonce)
 
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"Nothing was sent: "+reason), nil
 		}
 
 		jobs, err := c.Farm.Jobs(ctx, snapshot.ID)
 		if err != nil {
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"The print on the printer could not be read, so nothing was sent."), nil
 		}
 
@@ -286,7 +286,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 				confirmation.JobID, now)
 			c.ForgetNonce(nonce)
 
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"The printer is not running the print that confirmation was for. Nothing was sent."), nil
 		}
 
@@ -301,7 +301,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 				return c.denied(ctx, snapshot, device, verb)
 			}
 
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"That did not reach the printer."), nil
 		case !result.OK:
 			reason := result.MachineReason
@@ -309,7 +309,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 				reason = "the printer gave no reason"
 			}
 
-			return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID),
+			return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID),
 				"The printer refused it: "+reason), nil
 		}
 
@@ -335,7 +335,7 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 			}
 		}
 
-		return cardWithNote(snapshot, after, c.Guard, c.permission(ctx, snapshot.ID), note), nil
+		return c.cardWithNote(ctx, snapshot, after, c.permission(ctx, snapshot.ID), note), nil
 	})
 }
 
@@ -361,7 +361,7 @@ func (c *Chat) staleStop(ctx context.Context, note string) (Page, error) {
 		return Page{Screen: store.ScreenFleet, Text: note, Keys: keyboard([]telegram.InlineKeyboardButton{back("fl", "")})}, nil
 	}
 
-	return cardWithNote(snapshot, device, c.Guard, c.permission(ctx, snapshot.ID), note), nil
+	return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID), note), nil
 }
 
 // ForgetNonce drops one confirmation, used or refused.
@@ -379,8 +379,14 @@ func (c *Chat) ForgetNonce(nonce string) {
 // cardWithNote is the card with one sentence above it: what was sent, or why
 // nothing was. It is the answer to a press, and it is an edit of the message the
 // press was on.
-func cardWithNote(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, controls Controls, note string) Page {
-	page := CardPage(snapshot, device, guard, controls)
+//
+// It is the chat's own method rather than a free function because a card is drawn
+// from the readings and from what this module remembers, and the memory is the
+// chat's store.
+func (c *Chat) cardWithNote(ctx context.Context, snapshot printer.Snapshot, device deviceapi.Device,
+	controls Controls, note string,
+) Page {
+	page := CardPage(snapshot, device, c.Guard, controls, c.Now, recallOf(c.Doc()))
 
 	if note != "" {
 		page.Text = note + "\n\n" + page.Text

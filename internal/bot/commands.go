@@ -90,7 +90,7 @@ func fleet(_ context.Context, chat *Chat) error {
 		return chat.Say("No printer has been read yet. This Connect instance may know none.")
 	}
 
-	return chat.Paint(Static(FleetPage(chat.FarmName, chat.Farm.Snapshots(), chat.Now)))
+	return chat.Paint(Static(FleetPage(chat.FarmName, chat.Farm.Snapshots(), chat.Now, recallOf(chat.Doc()))))
 }
 
 // jobs draws the last prints that ended, newest first.
@@ -197,7 +197,8 @@ func card(chat *Chat, code string) error {
 			}, nil
 		}
 
-		return CardPage(snapshot, device, chat.Guard, chat.permission(ctx, snapshot.ID)), nil
+		return CardPage(snapshot, device, chat.Guard, chat.permission(ctx, snapshot.ID),
+			chat.Now, recallOf(chat.Doc())), nil
 	})
 }
 

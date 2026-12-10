@@ -8,8 +8,10 @@ Connect: `api.telegram.org:443`, outbound, no webhook, no listening port.
 
 ## What it does
 
-- **`/fleet`** — every printer the module may see, one line each: state, percent, time left, and
-  `not reporting` with how long when nothing has been heard from one.
+- **`/fleet`** — every printer the module may see, one line each: the state word the printer
+  published, then what is measured beside it — temperatures against their targets, no filament
+  loaded, the print it was standing between — and `not reporting` with how long when nothing has
+  been heard from one.
 - **A printer's card** — tap a name: state, file, material, percent, time left, temperatures, and the
   controls the printer's own state accepts. `[Pause]` while printing, `[Resume]` while paused, `[Stop]`,
   `[⟳ Refresh]`. Every screen is an edit of the same message, so a chat holds one board and never a
@@ -128,7 +130,7 @@ docker cp dist prusa_connect:/config/releases/telegram-printer-farm
 docker cp /tmp/farm-settings.json prusa_connect:/config/releases/telegram-printer-farm/
 docker exec -u 10001 prusa_connect sh -c 'cd /config/releases/telegram-printer-farm && sha256sum -c checksums.txt'
 docker exec prusa_connect /prusa_connect module add \
-  github.com/nothingmn/telegram-printer-farm@0.2.12 \
+  github.com/nothingmn/telegram-printer-farm@0.2.13 \
   -from /config/releases/telegram-printer-farm \
   -settings /config/releases/telegram-printer-farm/farm-settings.json \
   -approve

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -295,8 +296,18 @@ func (r *Repainter) Follow(ctx context.Context) {
 
 // scanOnce compares every printer's reading with the one last drawn, and answers
 // the ones whose screen would now say something else.
+//
+// It writes down what each printer is printing before it compares, because the line
+// it is about to draw may be made of that memory: a printer that has just dropped
+// into BUSY has no job on it now, and the only thing that says which print it is
+// standing between is the row the last reading left behind.
 func (r *Repainter) scanOnce() []string {
 	snapshots := r.farm.Snapshots()
+
+	r.keepMemory(snapshots)
+
+	recall := r.recall()
+	at := r.now()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -305,7 +316,8 @@ func (r *Repainter) scanOnce() []string {
 	moved := make([]string, 0, len(snapshots))
 
 	for _, snapshot := range snapshots {
-		held := readingFingerprint(snapshot)
+		row, _ := remember(recall, snapshot.ID)
+		held := readingFingerprint(snapshot, row, at)
 		next[snapshot.ID] = held
 
 		before, known := r.known[snapshot.ID]
@@ -333,6 +345,54 @@ func (r *Repainter) scanOnce() []string {
 	}
 
 	return moved
+}
+
+// errNothingRemembered reports a reading that leaves every row as it was, so the
+// store writes nothing. It never reaches a caller.
+var errNothingRemembered = errors.New("bot: this reading leaves the memory as it was")
+
+// keepMemory writes down what each printer is printing, so that a state word with no
+// job behind it can say which print the machine is standing between — and still say
+// it after a restart, which is the whole reason it is in the store rather than in a
+// field.
+//
+// The rows are worked out inside the store's own update, against the document as it
+// stands at that moment. A dialog answer recording what this module itself asked for
+// is written the same way, and a read-then-write would drop the one when the other
+// landed between them. A reading that changes no row returns errNothingRemembered,
+// which the store answers by touching neither the file nor the document: this runs
+// every scan, and a document rewritten every ten seconds for a line that had not
+// moved is a cost with nothing behind it.
+func (r *Repainter) keepMemory(snapshots []printer.Snapshot) {
+	if r.store == nil || len(snapshots) == 0 {
+		return
+	}
+
+	at := r.now().UTC()
+
+	err := r.store.Update(func(doc *store.Document) error {
+		next, changed := memories(snapshots, doc.Memory, at)
+		if !changed {
+			return errNothingRemembered
+		}
+
+		doc.SetMemory(next)
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNothingRemembered) {
+		r.logf("what this module remembers about the fleet was not saved: %v", err)
+	}
+}
+
+// recall is the memory this repainter's screens draw from, and nil for an instance
+// the operator granted no writable directory.
+func (r *Repainter) recall() Recall {
+	if r.store == nil {
+		return nil
+	}
+
+	return recallOf(r.store.Doc())
 }
 
 // paintDue paints every chat that is due at one moment, and answers how many it
@@ -465,10 +525,10 @@ func (r *Repainter) page(ctx context.Context, chatID int64) (Page, error) {
 			controls = r.control.Of(ctx, snapshot.ID)
 		}
 
-		return CardPage(snapshot, device, r.guard, controls), nil
+		return CardPage(snapshot, device, r.guard, controls, r.now(), r.recall()), nil
 
 	case store.ScreenFleet:
-		return FleetPage(r.farmName, snapshots, r.now()), nil
+		return FleetPage(r.farmName, snapshots, r.now(), r.recall()), nil
 
 	case store.ScreenAlerts:
 		doc := store.Document{}
@@ -500,7 +560,14 @@ func (r *Repainter) poke() {
 // call and an edit for a picture that did not move; and it is deliberately wider
 // than any single screen, so a field the fleet line ignores and the card shows is
 // still a reason to repaint.
-func readingFingerprint(snapshot printer.Snapshot) string {
+//
+// memory is the row this module remembers for the printer, and it is here because
+// the line a state word is followed by may be made of it: a job that has just
+// stopped is drawn as "last print FILE at 62%, seen 2m ago", which changes when the
+// remembered percent changes and when a minute passes over its age. at is the moment
+// the comparison is made, so those minutes are counted from the same clock the words
+// are.
+func readingFingerprint(snapshot printer.Snapshot, memory store.Memory, at time.Time) string {
 	var held strings.Builder
 
 	word := snapshot.Word()
@@ -544,5 +611,30 @@ func readingFingerprint(snapshot printer.Snapshot) string {
 		fmt.Fprintf(&held, "%d", int(snapshot.Age.Round(time.Minute)/time.Minute))
 	}
 
+	// The remembered print, at the precision its words carry: the file, the whole
+	// percent, and the two ages a line draws in minutes. A remembered print the age
+	// has taken off the line still counts as a difference, because its going is a
+	// change the screen makes.
+	fmt.Fprintf(&held, "|%s|", memory.File)
+
+	if memory.Progress != nil {
+		fmt.Fprintf(&held, "%.0f|", *memory.Progress)
+	} else {
+		held.WriteString("|")
+	}
+
+	fmt.Fprintf(&held, "%d|%d", minutesAgo(memory.SeenAt, at), minutesAgo(memory.AskedFilament, at))
+
 	return held.String()
+}
+
+// minutesAgo is how many minutes before at one moment was, and zero for a moment the
+// module never recorded. It is what a fingerprint compares, so that a line whose age
+// has just crossed a minute is a change and a line two seconds older is not.
+func minutesAgo(at, now time.Time) int {
+	if at.IsZero() {
+		return 0
+	}
+
+	return int(now.Sub(at).Round(time.Minute) / time.Minute)
 }

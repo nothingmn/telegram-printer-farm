@@ -14,6 +14,7 @@ import (
 	"github.com/nothingmn/telegram-printer-farm/internal/faults"
 	"github.com/nothingmn/telegram-printer-farm/internal/notify"
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
+	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
 
@@ -83,7 +84,7 @@ func (c *Chat) AskDialog(argument string) error {
 		if controls := c.permission(ctx, live.snapshot.ID); !controls.Offers() {
 			c.Logf("a dialog answer for printer %s was not offered: this module may not operate it", live.snapshot.ID)
 
-			page := cardWithNote(live.snapshot, live.device, c.Guard, controls,
+			page := c.cardWithNote(ctx, live.snapshot, live.device, controls,
 				"Nothing was sent: this bot may read this printer and not control it.")
 
 			return c.edit(ctx, page.Text, page.Keys)
@@ -124,7 +125,7 @@ func (c *Chat) ConfirmDialog(argument string) error {
 		if controls := c.permission(ctx, live.snapshot.ID); !controls.Offers() {
 			c.Logf("a confirmed dialog answer for printer %s was refused: this module may not operate it", live.snapshot.ID)
 
-			page := cardWithNote(live.snapshot, live.device, c.Guard, controls,
+			page := c.cardWithNote(ctx, live.snapshot, live.device, controls,
 				"Nothing was sent: this bot may read this printer and not control it.")
 
 			return c.edit(ctx, page.Text, page.Keys)
@@ -180,6 +181,8 @@ func (c *Chat) ConfirmDialog(argument string) error {
 		c.Logf("the dialog answer %q (%s) was sent to printer %s from chat %d by user %d",
 			live.label, live.dialog.Code, live.snapshot.ID, c.ChatID, c.User.ID)
 
+		c.noteFilamentChange(live)
+
 		if c.Pendings != nil {
 			c.Pendings.Drop(c.ChatID, c.MessageID)
 		}
@@ -229,6 +232,32 @@ func (c *Chat) RestoreDialog() error {
 			notify.AttentionText(nameOf(snapshot), dialog.Code, dialog.Words(), dialog.Buttons),
 			notify.AttentionKeys(code, dialog.Buttons))
 	})
+}
+
+// noteFilamentChange writes down that this module itself asked this printer for a
+// filament change, when the machine's button it sent was one whose label names a
+// change.
+//
+// It is the only way a screen can say why a printer is BUSY. The machine publishes
+// no job at all while it changes filament, and nothing in the tree tells that apart
+// from heating, mesh levelling or calibration — so this module records its own act
+// instead of guessing at the machine's. A write that fails is logged and not
+// answered: the answer has already reached the printer, and the cost is one line
+// that does not appear.
+func (c *Chat) noteFilamentChange(live question) {
+	if !namesFilamentChange(live.label, live.dialog.Code) || c.Store == nil {
+		return
+	}
+
+	at := c.Now.UTC()
+
+	if err := c.Update(func(doc *store.Document) error {
+		doc.NoteFilamentAsked(live.snapshot.ID, at)
+
+		return nil
+	}); err != nil {
+		c.Logf("what this module asked printer %s for was not written down: %v", live.snapshot.ID, err)
+	}
 }
 
 // restoreUnknown is what a Cancel reads when this process does not know which printer

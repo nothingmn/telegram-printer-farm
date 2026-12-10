@@ -1,8 +1,11 @@
 package bot
 
 import (
+	"context"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
@@ -275,6 +278,104 @@ func TestAStartThatHasNotReadAnythingMarksNothing(t *testing.T) {
 	if moved := repainter.scanOnce(); len(moved) != 0 {
 		t.Fatalf("a fleet nobody has read marked %v", moved)
 	}
+}
+
+// TestAPrinterDroppingIntoBusyRepaintsTheBoardWithinOneTick is the tick the operator
+// asked for: no job changed, nothing but the state word did, and a board that waited
+// two scans to say so would have been read as "printing" in between.
+func TestAPrinterDroppingIntoBusyRepaintsTheBoardWithinOneTick(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	if err := fleet(context.Background(), h.chat); err != nil {
+		t.Fatalf("open the fleet: %v", err)
+	}
+
+	repainter := h.repainter()
+
+	// The first comparison is a baseline: it is the state the board was opened in,
+	// and it is what the next one is compared against.
+	repainter.scanOnce()
+
+	h.clock.advance(RepaintInterval)
+
+	// The print came off the bed and the machine is busy with the next job's filament
+	// change: BUSY, and not one /job path in the tree.
+	h.farm.snapshots[0] = midChange()
+
+	moved := repainter.scanOnce()
+	if len(moved) != 1 || moved[0] != "abc" {
+		t.Fatalf("a state word that changed marked %v, want the printer", moved)
+	}
+
+	// One tick is the scan, the mark it earns and the paint: the paint is what a
+	// person sees, and it must not need a second scan to happen.
+	repainter.Mark(moved...)
+
+	if painted := repainter.paintDue(h.clock.now()); painted != 1 {
+		t.Fatalf("one tick painted %d chats, want 1", painted)
+	}
+
+	text, _ := h.shownIn(t, h.chat.ChatID)
+
+	if !strings.Contains(text, "Hermes MK4 — BUSY") {
+		t.Fatalf("the board reads %q after the machine dropped into BUSY", text)
+	}
+
+	if strings.Contains(text, "printing 47%") {
+		t.Fatalf("the board still draws the print that has ended: %q", text)
+	}
+}
+
+// TestAReadingThatChangesNoRowIsNotWrittenDown is the cost rule behind the memory: a
+// scan runs every ten seconds and a store write is the whole document, so a reading
+// that leaves every row as it was must write nothing at all.
+func TestAReadingThatChangesNoRowIsNotWrittenDown(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	repainter := h.repainter()
+
+	repainter.scanOnce()
+
+	row, known := h.store.Doc().MemoryFor("abc")
+	if !known || row.File != "milk-crate" || row.Progress == nil || *row.Progress != 47 {
+		t.Fatalf("the first scan remembered %+v", row)
+	}
+
+	// The same reading again, well inside the minute a row is refreshed at.
+	h.clock.advance(2 * time.Second)
+
+	before := fileOf(t, h.store.Path())
+	repainter.scanOnce()
+
+	if after := fileOf(t, h.store.Path()); after != before {
+		t.Fatal("a scan that changed no row rewrote the document")
+	}
+
+	// A progress that moved is a change, and it is written even though the line for a
+	// printing printer is made of the live reading rather than the memory: the row is
+	// what the line says once the print is over.
+	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 62, Known: true}
+	repainter.scanOnce()
+
+	row, _ = h.store.Doc().MemoryFor("abc")
+	if row.Progress == nil || *row.Progress != 62 {
+		t.Fatalf("a progress that moved was remembered as %+v", row)
+	}
+}
+
+// fileOf is the document's bytes, which is how the test above asks whether a scan
+// wrote anything at all.
+func fileOf(t *testing.T, path string) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+
+	return string(raw)
 }
 
 // TestAChatThisBotDoesNotSpeakInIsNotRepainted is the other half of the removal

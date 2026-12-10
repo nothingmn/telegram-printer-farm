@@ -124,7 +124,12 @@ func MenuPage(farmName string) Page {
 // the live readings will hand over, and a printer nothing has been heard from
 // says "not reporting" and how long, rather than repeating a progress that
 // stopped moving an hour ago.
-func FleetPage(farmName string, snapshots []printer.Snapshot, at time.Time) Page {
+//
+// Every line opens with the state word, because a line with nothing where the state
+// should be reads as "still printing" — the one thing that is not true of a machine
+// standing still in a filament change. recall is what this module remembers about
+// each printer, and may be nil.
+func FleetPage(farmName string, snapshots []printer.Snapshot, at time.Time, recall Recall) Page {
 	if len(snapshots) == 0 {
 		return Page{
 			Screen: store.ScreenFleet,
@@ -143,7 +148,7 @@ func FleetPage(farmName string, snapshots []printer.Snapshot, at time.Time) Page
 			reporting++
 		}
 
-		lines = append(lines, fleetLine(snapshot, at))
+		lines = append(lines, fleetLine(snapshot, at, recall))
 	}
 
 	header := fmt.Sprintf("%s · %d of %s reporting · %s",
@@ -158,16 +163,24 @@ func FleetPage(farmName string, snapshots []printer.Snapshot, at time.Time) Page
 	}
 }
 
-// fleetLine is one printer's line: its name, then what it is doing or why it
-// cannot say.
-func fleetLine(snapshot printer.Snapshot, at time.Time) string {
+// fleetLine is one printer's line: its name, the state word the machine published,
+// and what is measured beside it.
+//
+// The word is never left out and never dropped, because it is what tells a reader
+// whether the machine is printing, waiting on a person or standing in the middle of
+// something. A printer that has told this module about a print it is running is
+// drawn in the words this board has always used; every other printer gets the
+// machine's own token and the measured detail behind it, which is what fills the
+// line a blank used to be.
+func fleetLine(snapshot printer.Snapshot, at time.Time, recall Recall) string {
 	name := nameOf(snapshot)
 
-	switch {
-	case !snapshot.Connected:
-		return name + " — not reporting (" + duration(snapshot.Age) + ")"
-	case snapshot.Stale:
-		return name + " — not reporting (" + duration(snapshot.Age) + ")"
+	if !snapshot.Connected || snapshot.Stale {
+		// The word stays — it is the last one the machine published — and every
+		// number goes, because a temperature read two hours ago is not a
+		// temperature now.
+		return holdTogether(name+" — "+stateWord(snapshot),
+			[]string{"not reporting (" + duration(snapshot.Age) + ")"})
 	}
 
 	if snapshot.Terminal() {
@@ -190,7 +203,171 @@ func fleetLine(snapshot printer.Snapshot, at time.Time) string {
 		return line
 	}
 
-	return name + " — " + wordOf(snapshot)
+	return holdTogether(name+" — "+stateWord(snapshot), measured(snapshot, at, recall))
+}
+
+// measured is what a line can say beside a state word, in the order it reads: the
+// two heaters, then what is loaded, then what this module itself did, then what it
+// remembers.
+//
+// The order is also the order detail is dropped in, so the last of it is the weakest
+// fact on the line: a print that is over is worth less to a person than a machine
+// that is hot, empty and being loaded right now.
+func measured(snapshot printer.Snapshot, at time.Time, recall Recall) []string {
+	parts := temperatureParts(snapshot)
+
+	for _, part := range []string{
+		materialPart(snapshot),
+		filamentPart(snapshot, at, recall),
+		rememberedPart(snapshot, at, recall),
+	} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+
+	return parts
+}
+
+// temperatureParts is each heater the machine reported, in the order a person reads
+// them, with the target it is heating to.
+func temperatureParts(snapshot printer.Snapshot) []string {
+	readings := []struct {
+		name        string
+		temperature printer.Temperature
+	}{
+		{"nozzle", snapshot.Nozzle},
+		{"bed", snapshot.Bed},
+	}
+
+	parts := make([]string, 0, len(readings))
+
+	for _, held := range readings {
+		if part := temperaturePart(held.name, held.temperature); part != "" {
+			parts = append(parts, part)
+		}
+	}
+
+	return parts
+}
+
+// temperaturePart is one heater as a line says it: "nozzle 240/240 C". A heater
+// whose reading is unknown says nothing at all, and one whose target is unknown
+// loses only the half after the slash — the reading is the measurement and the
+// target is the intention, and a line may carry one without the other.
+func temperaturePart(name string, temperature printer.Temperature) string {
+	if !temperature.Now.Known {
+		return ""
+	}
+
+	held := fmt.Sprintf("%s %.0f", name, temperature.Now.Value)
+
+	if temperature.Target.Known {
+		held += fmt.Sprintf("/%.0f", temperature.Target.Value)
+	}
+
+	return held + " C"
+}
+
+// materialPart says an empty spool holder out loud. It answers nothing for a
+// printer that has not mentioned material, because "not mentioned" is not "empty",
+// and it answers nothing for a printer with material loaded, because the card
+// already names what is in it beside the print that is using it.
+func materialPart(snapshot printer.Snapshot) string {
+	material := snapshot.Material
+	if !material.Known || strings.TrimSpace(material.Value) != "" {
+		return ""
+	}
+
+	return "no filament loaded"
+}
+
+// filamentPart says what this module itself asked for: an operator pressed a button
+// whose label named a filament change, and the machine has been busy with it since.
+//
+// It is not a reading of BUSY and does not pretend to be one — BUSY covers heating,
+// mesh levelling and calibration, and nothing in the state tree tells them apart. It
+// is drawn only while all three of its conditions hold: the machine is busy, it has
+// told this module about no print, and this module's own record of the press is
+// younger than FilamentChangeFor. A printer whose module has asked for nothing says
+// nothing here, which is the honest answer to "what is it busy with".
+func filamentPart(snapshot printer.Snapshot, at time.Time, recall Recall) string {
+	if printOnTheBed(snapshot) {
+		return ""
+	}
+
+	word := snapshot.Word()
+	if !word.Known || !strings.EqualFold(strings.TrimSpace(word.Value), printer.StateBusy) {
+		return ""
+	}
+
+	row, known := remember(recall, snapshot.ID)
+	if !known || row.AskedFilament.IsZero() || at.Sub(row.AskedFilament) > FilamentChangeFor {
+		return ""
+	}
+
+	return "changing filament"
+}
+
+// rememberedPart is the print the machine was standing between when it had one, said
+// in words that cannot be read as printing: what it was, how far it got, and how
+// long ago this module saw it.
+func rememberedPart(snapshot printer.Snapshot, at time.Time, recall Recall) string {
+	row, known := remembered(snapshot, at, recall)
+	if !known {
+		return ""
+	}
+
+	return lastPrint(row) + ", seen " + age(at.Sub(row.SeenAt))
+}
+
+// rememberedCard is the same print with the one fact a card has room for and a line
+// does not: how long the machine had been printing it.
+func rememberedCard(snapshot printer.Snapshot, at time.Time, recall Recall) string {
+	row, known := remembered(snapshot, at, recall)
+	if !known {
+		return ""
+	}
+
+	held := lastPrint(row)
+
+	if row.Printing > 0 {
+		held += ", printed " + duration(time.Duration(row.Printing)*time.Second)
+	}
+
+	return held + ", seen " + age(at.Sub(row.SeenAt))
+}
+
+// remembered answers the row a screen may draw for this printer, and false for every
+// printer a screen may not: one with a print on the bed now, whose own readings say
+// more than any memory, and one whose row is older than RememberedFor.
+func remembered(snapshot printer.Snapshot, at time.Time, recall Recall) (store.Memory, bool) {
+	if printOnTheBed(snapshot) {
+		return store.Memory{}, false
+	}
+
+	row, known := remember(recall, snapshot.ID)
+	if !known || strings.TrimSpace(row.File) == "" {
+		return store.Memory{}, false
+	}
+
+	if row.SeenAt.IsZero() || at.Sub(row.SeenAt) > RememberedFor {
+		return store.Memory{}, false
+	}
+
+	return row, true
+}
+
+// lastPrint is the remembered print in the words both screens use. A row the machine
+// never gave a progress for says so by saying nothing: "at ?%" is not a reading.
+func lastPrint(row store.Memory) string {
+	held := "last print " + strings.TrimSpace(row.File)
+
+	if row.Progress != nil {
+		held += " at " + percent(*row.Progress) + "%"
+	}
+
+	return held
 }
 
 // fleetKeys is one button per printer, two to a row, each displaying the name and
@@ -231,15 +408,21 @@ func fleetKeys(snapshots []printer.Snapshot) *telegram.InlineKeyboardMarkup {
 // and says what to do about it. The printer is still drawn — it exists, it is
 // printing, its numbers are here — because withholding the fact would be a worse
 // lie than withholding the buttons.
-func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, controls Controls) Page {
+//
+// The header always carries a state word, for the reason the fleet line does: a
+// card that ends its first line in a dash tells a person nothing about a machine
+// standing in the middle of a filament change. recall is what this module remembers
+// about the printer, and may be nil.
+func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, controls Controls,
+	at time.Time, recall Recall,
+) Page {
 	name := nameOf(snapshot)
-	state := strings.ToLower(strings.TrimSpace(stateOf(device)))
 
-	header := name + " — " + state
+	header := name + " — " + cardState(snapshot, device)
 
 	lines := []string{header}
 
-	if detail := cardDetail(snapshot); detail != "" {
+	if detail := cardDetail(snapshot, at, recall); detail != "" {
 		lines = append(lines, detail)
 	}
 
@@ -274,29 +457,60 @@ func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, 
 	}
 }
 
+// cardState is the card's spelling of the state word: the record's own word, which
+// is the freshest this module holds, and the reading's when the record carried none.
+// A printer this build cannot name a state for still says "unknown" rather than
+// nothing, which is the whole point of the header.
+func cardState(snapshot printer.Snapshot, device deviceapi.Device) string {
+	if held := strings.TrimSpace(stateOf(device)); held != "" {
+		return strings.ToLower(held)
+	}
+
+	if held := stateWord(snapshot); held != unknownWord {
+		return strings.ToLower(held)
+	}
+
+	return unknownWord
+}
+
 // cardDetail is the job line: the file, the material, how far it has got and how
 // long is left — each only when the reading is live.
-func cardDetail(snapshot printer.Snapshot) string {
+//
+// A printer with no print behind its state word gets the same measured detail the
+// fleet line carries instead: what is loaded, what this module itself asked for, and
+// the print it was standing between. The card has room for one fact the line does
+// not, which is how long that print had been running.
+func cardDetail(snapshot printer.Snapshot, at time.Time, recall Recall) string {
 	parts := make([]string, 0, 4)
 
-	if file := jobFile(snapshot); file != "" {
-		parts = append(parts, file)
+	if printOnTheBed(snapshot) {
+		if file := jobFile(snapshot); file != "" {
+			parts = append(parts, file)
+		}
+
+		if material := snapshot.Material; material.Known && strings.TrimSpace(material.Value) != "" {
+			parts = append(parts, material.Value)
+		}
+
+		if progress, ok := snapshot.LiveProgress(); ok {
+			parts = append(parts, percent(progress)+"%")
+		}
+
+		if left, ok := snapshot.LiveRemaining(); ok {
+			parts = append(parts, duration(left)+" left")
+		}
+
+		return strings.Join(parts, " · ")
 	}
 
-	if material := snapshot.Material; material.Known && strings.TrimSpace(material.Value) != "" {
-		parts = append(parts, material.Value)
-	}
-
-	if progress, ok := snapshot.LiveProgress(); ok {
-		parts = append(parts, percent(progress)+"%")
-	}
-
-	if left, ok := snapshot.LiveRemaining(); ok {
-		parts = append(parts, duration(left)+" left")
-	}
-
-	if len(parts) == 0 {
-		return ""
+	for _, part := range []string{
+		materialPart(snapshot),
+		filamentPart(snapshot, at, recall),
+		rememberedCard(snapshot, at, recall),
+	} {
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
 
 	return strings.Join(parts, " · ")
@@ -1047,6 +1261,63 @@ func principalOf(subject string) string {
 }
 
 // ---- words ---------------------------------------------------------------
+
+// LineWidth is the most one printer's line carries before detail is dropped: a phone
+// shows about that much without wrapping the line, and a board whose lines wrap is a
+// board nobody reads down.
+const LineWidth = 120
+
+// separator sits between the facts of one line.
+const separator = " · "
+
+// unknownWord is what a line says for a machine that published no state word this
+// build can read. It is a word rather than nothing, because nothing is the reading
+// this board was fixed to stop giving.
+const unknownWord = "unknown"
+
+// stateWord is the word a line opens with: the token the machine published, exactly
+// as it published it, and "unknown" for a printer that published none.
+//
+// It is upper case because it is the machine's own token and not a word in a
+// sentence: BUSY is what the printer says, and a reader who has seen it on the
+// machine's screen recognises it there. The branches that draw a running print keep
+// the lower case words this board has always used, in the sentences they are part of.
+func stateWord(snapshot printer.Snapshot) string {
+	word := snapshot.Word()
+	if !word.Known {
+		return unknownWord
+	}
+
+	if held := strings.TrimSpace(word.Value); held != "" {
+		return held
+	}
+
+	return unknownWord
+}
+
+// holdTogether appends detail to a line while the line stays within LineWidth.
+//
+// Only detail is dropped, and it is dropped from the end, where the weakest fact
+// sits. The name and the state word are what the line is for: a name long enough to
+// fill the width keeps both and says nothing else, rather than losing the word that
+// says whether the machine is printing.
+func holdTogether(head string, parts []string) string {
+	line := head
+
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+
+		if len([]rune(line))+len([]rune(separator))+len([]rune(part)) > LineWidth {
+			break
+		}
+
+		line += separator + part
+	}
+
+	return line
+}
 
 // trim holds one message to what Telegram carries, and says so rather than
 // letting the call be refused.

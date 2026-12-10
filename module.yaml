@@ -15,7 +15,7 @@ kind: sink
 # A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
 # reports at handshake as an exact string, so a prerelease suffix here installs
 # and then never starts. A beta is a GitHub pre-release, not a version here.
-version: 0.2.12
+version: 0.2.13
 license: MIT
 title: Telegram printer farm
 summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, and a print starting and ending — and pauses, resumes or stops a print once an administrator grants this module control of that printer.
@@ -41,10 +41,11 @@ platforms:
 #
 # Everything else the module must remember — who may talk to the bot, the join
 # requests waiting on an admin, each chat's one message, the getUpdates offset,
-# the bus cursor, the stop confirmations and the notifications that have not been
-# delivered yet — lives in the module's own store, in the directory `needs.data`
-# asks for. It is not here on purpose: those change while the module runs, and a
-# settings save is a restart, which is a terrible answer to a button press.
+# the bus cursor, the stop confirmations, the notifications that have not been
+# delivered yet, and what each printer was last seen printing — lives in the
+# module's own store, in the directory `needs.data` asks for. It is not here on
+# purpose: those change while the module runs, and a settings save is a restart,
+# which is a terrible answer to a button press.
 options:
   - key: bot_token
     type: secret
@@ -67,8 +68,9 @@ options:
 needs:
   # The module's own store lives in the one writable directory the operator
   # grants here: the allowlist, the join requests, each chat's board message, the
-  # getUpdates offset, the bus cursor and the stop confirmations. Without it the
-  # module still runs and says so; see internal/store.
+  # getUpdates offset, the bus cursor, the stop confirmations and what each
+  # printer was last seen printing. Without it the module still runs and says so;
+  # see internal/store.
   data: true
   memory_mib: 64
 

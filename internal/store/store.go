@@ -6,8 +6,8 @@
 // restart. Everything that changes while the module runs — who may talk to the
 // bot, the join requests waiting on an admin, where each chat's one message
 // lives, the long poll's place, the bus cursor, the stop confirmations, the
-// notifications that have been written down and not yet delivered — is this
-// document's business, not the manifest's.
+// notifications that have been written down and not yet delivered, and what each
+// printer was last seen printing — is this document's business, not the manifest's.
 //
 // # The rules this package keeps
 //
@@ -45,7 +45,7 @@ import (
 
 // Version is the schema version this release writes. Step it through the
 // upgrades table below; never jump it.
-const Version = 3
+const Version = 4
 
 // FileName is the document's name inside the granted directory.
 const FileName = "telegram-printer-farm.json"
@@ -78,6 +78,10 @@ const (
 	// and the oldest of them is a message the resume window would drop at the
 	// next start anyway.
 	MaxOutbox = 256
+	// MaxMemory caps what one document holds of printers' last prints. A farm
+	// remembers the printers it has and a row is a few words, so this is a bound
+	// against a document that grows without end rather than a limit anyone meets.
+	MaxMemory = 64
 )
 
 // The refusals this package reports about the store itself, as opposed to what
@@ -333,6 +337,44 @@ type Outbox struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// Memory is what this module last knew about one printer's print, and what it
+// itself asked that printer to do.
+//
+// It exists because the printer's state tree drops every /job path the moment a
+// print leaves the running state. A machine changing filament publishes BUSY, a hot
+// nozzle with a target, and nothing else — no job state, no file, no progress — and
+// nothing in the tree says what it is busy with, because BUSY covers heating, mesh
+// levelling and calibration as well. A board that read only the tree therefore had
+// nothing to put beside the state word, and a blank line where a job used to be
+// reads to a person as "still printing", which is the one reading that is not true.
+// This row is the module's own record of what it saw, kept across a restart, and
+// drawn only while it is young enough to be worth saying.
+type Memory struct {
+	// DeviceID is the printer this row is about: the host's id, which survives a
+	// reconnect, so it is the key.
+	DeviceID string `json:"device_id"`
+	// File is what the printer was printing, by the name a person reads rather than
+	// the path on its own storage, and empty when it never said.
+	File string `json:"file,omitempty"`
+	// Progress is how far that print had got, in whole percent, and absent when the
+	// machine never reported one. It is optional rather than a number because zero
+	// is a print at its first layer and not a print with no reading, and a line
+	// that could not tell those apart would invent a percentage.
+	Progress *float64 `json:"progress,omitempty"`
+	// Printing is how long the machine said it had been printing, in seconds, and
+	// zero when it never said.
+	Printing int64 `json:"printing_seconds,omitempty"`
+	// SeenAt is when this module last read that print off the printer. It is what
+	// makes the row grow old: a print nobody has seen for half an hour says nothing
+	// about the machine in front of you.
+	SeenAt time.Time `json:"seen_at,omitempty"`
+	// AskedFilament is when this module last answered a dialog on this printer with
+	// a button whose label named a filament change. It is this module's own record
+	// of its own act rather than a guess about why the machine is busy, which is
+	// why it is here and not derived from the state word.
+	AskedFilament time.Time `json:"asked_filament,omitempty"`
+}
+
 // Document is the whole of this module's own configuration.
 type Document struct {
 	// SchemaVersion is the version below. It is the one member read before
@@ -358,6 +400,12 @@ type Document struct {
 	// what makes a message that never left survive the process that queued it,
 	// and it is empty on a healthy module.
 	Outbox []Outbox `json:"outbox,omitempty"`
+
+	// Memory is what this module last knew about each printer's print, and what it
+	// itself asked that printer to do. It is the one record here that describes a
+	// machine rather than a person, and it is here so a screen can say what a
+	// mid-stage printer is standing between after a restart as well as before one.
+	Memory []Memory `json:"memory,omitempty"`
 
 	// Cursor is the bus's resume cursor. An empty one starts at the head of
 	// the stream, which is what a first start wants and an old one must not
@@ -1044,6 +1092,56 @@ func (d *Document) Unmute(chatID int64, deviceID string) {
 	d.Mutes = kept
 }
 
+// ---- what each printer was printing --------------------------------------
+
+// MemoryFor answers what this module remembers about one printer.
+func (d Document) MemoryFor(deviceID string) (Memory, bool) {
+	index := d.memoryIndex(deviceID)
+	if index < 0 {
+		return Memory{}, false
+	}
+
+	return d.Memory[index], true
+}
+
+// SetMemory replaces every row this module remembers, and holds the list to its
+// bound by dropping the rows seen longest ago — those are the ones a screen would
+// refuse to draw anyway.
+func (d *Document) SetMemory(rows []Memory) {
+	kept := append([]Memory(nil), rows...)
+
+	if len(kept) > MaxMemory {
+		kept = kept[len(kept)-MaxMemory:]
+	}
+
+	d.Memory = kept
+}
+
+// NoteFilamentAsked records that this module answered a dialog on one printer with
+// a button that named a filament change, and starts a row for a printer it has
+// remembered nothing else about: a machine in a change nobody has yet seen printing
+// is exactly the one whose line needs the module's own word beside it.
+func (d *Document) NoteFilamentAsked(deviceID string, at time.Time) {
+	if index := d.memoryIndex(deviceID); index >= 0 {
+		d.Memory[index].AskedFilament = at.UTC()
+
+		return
+	}
+
+	d.SetMemory(append(d.Memory, Memory{DeviceID: deviceID, AskedFilament: at.UTC()}))
+}
+
+// memoryIndex is one printer's row in the list, or -1 for one it does not hold.
+func (d Document) memoryIndex(deviceID string) int {
+	for index, row := range d.Memory {
+		if row.DeviceID == deviceID {
+			return index
+		}
+	}
+
+	return -1
+}
+
 // ---- what has already been said -----------------------------------------
 
 // WasAnnounced reports whether this module has already told somebody about one
@@ -1145,6 +1243,12 @@ func (d Document) clone() Document {
 	held.Announced = append([]Announced(nil), d.Announced...)
 	held.Outbox = append([]Outbox(nil), d.Outbox...)
 
+	held.Memory = make([]Memory, len(d.Memory))
+	for index, row := range d.Memory {
+		held.Memory[index] = row
+		held.Memory[index].Progress = copyNumber(row.Progress)
+	}
+
 	held.Requests = make([]Request, len(d.Requests))
 	for index, request := range d.Requests {
 		held.Requests[index] = request
@@ -1166,6 +1270,18 @@ func copyTime(at *time.Time) *time.Time {
 	}
 
 	held := *at
+
+	return &held
+}
+
+// copyNumber copies one optional number, so a caller holding a cloned document
+// cannot change the document this store answers from through the pointer.
+func copyNumber(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+
+	held := *value
 
 	return &held
 }
@@ -1255,6 +1371,25 @@ var upgrades = map[int]upgrade{
 
 		held["schema_version"] = json.RawMessage("3")
 		held["outbox"] = json.RawMessage("[]")
+
+		return json.Marshal(held)
+	},
+	// Version 4 adds the memory: what each printer was last seen printing, and what
+	// this module itself asked it to do. The step writes the empty list and the new
+	// version and changes nothing else, so every member a version 3 document carries
+	// — people, chats, views, the outbox, what was announced, the requests, the
+	// confirmations, the mutes, the volumes, the offsets, the cursor — passes
+	// through as it was written. An empty memory is honest: a module that has just
+	// been upgraded has not seen any of its printers printing yet, and a line that
+	// claimed otherwise would be inventing a job.
+	3: func(raw []byte) ([]byte, error) {
+		held, err := objectOf(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		held["schema_version"] = json.RawMessage("4")
+		held["memory"] = json.RawMessage("[]")
 
 		return json.Marshal(held)
 	},

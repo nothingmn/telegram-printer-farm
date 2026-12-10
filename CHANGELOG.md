@@ -7,6 +7,28 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.13 - 2026-12-10
+
+### Fixed
+
+- The board and a printer's card no longer go quiet on a machine that is standing in the middle of
+  something. During a filament change the printer publishes `BUSY`, a hot nozzle and nothing else: no
+  job state, no file, no progress, and nothing in the tree says whether it is changing filament,
+  heating, levelling the mesh or calibrating. Every line now opens with the state word the printer
+  published — `BUSY`, `ATTENTION`, `PRINTING`, or `unknown` when it published none — and behind it only
+  what was measured: temperatures against their targets, `no filament loaded`, and `changing filament`
+  when the module itself sent that printer a change in the last fifteen minutes.
+- The print a machine was standing between is still on the line. The module remembers the last print
+  each printer was seen running — file, percent, time printed, when it was seen — in its own store, so
+  the row survives a restart, and draws it as `last print FILE at N%, seen 2m ago` for half an hour.
+  Nothing in those words reads as printing.
+- A line is held to 120 characters by dropping detail from the end. The state word is never dropped.
+
+### Changed
+
+- The store is schema version 4. The upgrade adds an empty memory and keeps every chat, person, screen,
+  announced print, undelivered notification, offset and cursor as it was written.
+
 ## 0.2.12 - 2026-12-10
 
 ### Changed
