@@ -225,3 +225,10 @@ the 0.2.8 table above are superseded by the first three rows here.
 `sends` is unchanged at 298 characters: the button labels were already declared as `buttons
 or wording`, no new field travels, and the only thing that stops going to Telegram is the
 line for a print that ended with no outcome — which was covered by `outcome`.
+
+## 0.2.10 — the dialog id, as the printer published it
+
+| what | why | held by |
+|---|---|---|
+| `/dialog/id` is read as a token, not as text | the id is a number and the answering command takes an integer; reading it as text yielded an empty id, which the host refused as malformed, so a press did nothing at the printer | `TestANumericDialogIDReachesTheCommand` (proved to bite: with the old reader it reports "0 commands carried arguments, want one") |
+| a question with no id is refused, not sent | a command cannot be built without an integer id, and sending an empty one fails at the host with wording nobody can act on | `TestAQuestionWithNoIDIsNotAnswered` |

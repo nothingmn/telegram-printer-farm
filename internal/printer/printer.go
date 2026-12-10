@@ -134,7 +134,7 @@ func oneLineText(text string) string {
 // dialogueOf reads the reserved dialog subtree out of a state tree.
 func dialogueOf(tree map[string]json.RawMessage) Dialogue {
 	dialogue := Dialogue{
-		ID:      textValue(tree, PathDialogID),
+		ID:      tokenValue(tree, PathDialogID),
 		Code:    textValue(tree, PathDialogCode),
 		Title:   textValue(tree, PathDialogTitle),
 		Text:    textValue(tree, PathDialogText),
@@ -149,6 +149,29 @@ func dialogueOf(tree map[string]json.RawMessage) Dialogue {
 // button press is answered against the record the printer has now, not against the
 // reading a message was drawn from.
 func DialogueOf(tree map[string]json.RawMessage) Dialogue { return dialogueOf(tree) }
+
+// tokenValue is one path as the token it was published as, without its JSON
+// decoration: a string loses its quotes, a number keeps its digits.
+//
+// The dialog id needs this and textValue cannot do it. `/dialog/id` is a number —
+// 472729298 on this farm's MK4 — and a command that answers a dialog takes it as an
+// integer. Reading the path as text yielded nothing at all, so the module sent an
+// empty `dialog_id` and the host refused the whole command as an argument that could
+// not be read as its kind, which reads at the printer as a button that does nothing.
+func tokenValue(tree map[string]json.RawMessage, path string) string {
+	value, ok := tree[path]
+	if !ok || isNull(value) {
+		return ""
+	}
+
+	var text string
+	if err := json.Unmarshal(value, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+
+	// A number, a boolean, anything else json can print: its own bytes, trimmed.
+	return strings.TrimSpace(string(value))
+}
 
 // textValue is one path as a string, or empty when it is absent or is not one.
 func textValue(tree map[string]json.RawMessage, path string) string {

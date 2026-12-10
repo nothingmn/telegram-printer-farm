@@ -130,6 +130,16 @@ func (c *Chat) ConfirmDialog(argument string) error {
 			return c.edit(ctx, page.Text, page.Keys)
 		}
 
+		if strings.TrimSpace(live.dialog.ID) == "" {
+			// The command needs an integer dialog id, and a printer that published none
+			// cannot be answered. Sending an empty one is what the host calls an
+			// argument that could not be read, and it reaches the person as a button
+			// that did nothing.
+			c.Logf("a dialog answer for printer %s was not sent: the printer published no dialog id", live.snapshot.ID)
+
+			return c.edit(ctx, noDialogID, nil)
+		}
+
 		if labelHash(live.label) != hash {
 			c.Logf("a dialog answer for printer %s was refused: the button at %d reads %q now and the press was drawn for another",
 				live.snapshot.ID, index, live.label)
@@ -266,6 +276,10 @@ func (c *Chat) question(ctx context.Context, code string, index int) (question, 
 
 // confirmationText is the question a first press earns: the label in the machine's
 // own words, the printer, and what the fault table says is wrong.
+// noDialogID is what a person is told when the printer is asking something it gave no
+// id for: the answer cannot be sent, so it is not offered as though it could.
+const noDialogID = "That question cannot be answered from here: the printer did not say which question it is. Answer it on the printer."
+
 func confirmationText(live question) string {
 	return strings.Join([]string{
 		live.label + " on " + nameOf(live.snapshot) + "?",

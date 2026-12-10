@@ -7,6 +7,17 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.10 - 2026-12-10
+
+### Fixed
+
+- Answering a dialog from Telegram now reaches the printer. The dialog's id is a number
+  on the wire and a command takes it as an integer; this build read it as text, got
+  nothing, and sent an empty id, which the host refused as an argument it could not read.
+  At the printer that was a button that did nothing. The id is now read as the token the
+  printer published, and a question that arrived without one is refused in words instead
+  of being sent to fail.
+
 ## 0.2.9 - 2026-12-10
 
 ### Fixed
