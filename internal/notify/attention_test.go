@@ -151,6 +151,39 @@ func TestAStartLongAfterTheInterruptionIsAStart(t *testing.T) {
 	}
 }
 
+// TestARestartForgetsTheInterruption: the note is memory. A process that started after
+// the interrupted row cannot say the print carried on, so it says a print started — which
+// is what it knows.
+func TestARestartForgetsTheInterruption(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := at
+
+	before := &poster{}
+	first := notifier(before, notify.Options{
+		Now:    func() time.Time { return now },
+		Asking: func(string) bool { return true },
+	})
+
+	first.Announce(settledUnknown("dragon.gcode"))
+
+	// The process ends here, and the one that replaces it only ever sees the start.
+	now = at.Add(40 * time.Second)
+
+	after := &poster{}
+	second := notifier(after, notify.Options{Now: func() time.Time { return now }})
+
+	second.Announce(started("dragon.gcode"))
+
+	messages := after.messages()
+	if len(messages) != 1 {
+		t.Fatalf("%d messages after the restart, want 1", len(messages))
+	}
+
+	if !strings.Contains(messages[0].text, "started") || strings.Contains(messages[0].text, "resumed") {
+		t.Fatalf("a start after a restart reads %q", messages[0].text)
+	}
+}
+
 // TestANeedsYouMessageCarriesThatDialogsButtons is the addition the operator asked
 // for: the sheet question and the filament question each bring their own buttons
 // because they are read from the live dialog, not because a table names them.
