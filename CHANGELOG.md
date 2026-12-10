@@ -7,6 +7,20 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.7 - 2026-12-10
+
+### Added
+
+- A printer that stops to ask something now says what it is asking. The machine sends a
+  five-digit code — more often than not with no words at all — and this module turns it
+  into a sentence: `Hermes MK4 — needs you · the steel sheet isn't on the bed (13109) ·
+  Retry / Ignore / Abort`. Twenty-three faults a farm meets are named in this module's own
+  words, on the board, on the printer's card, on the alerts screen and in the notification.
+  A code nobody has written down yet is carried through with the page Prusa publishes for
+  it, which is the same one the printer's own QR code opens.
+- Where a firmware describes its own dialog, that description is shown instead of the
+  table's, because the machine is describing the fault it is actually in.
+
 ## 0.2.6 - 2026-12-08
 
 ### Fixed

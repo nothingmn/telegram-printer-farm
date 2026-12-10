@@ -15,7 +15,7 @@ kind: sink
 # A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
 # reports at handshake as an exact string, so a prerelease suffix here installs
 # and then never starts. A beta is a GitHub pre-release, not a version here.
-version: 0.2.6
+version: 0.2.7
 license: MIT
 title: Telegram printer farm
 summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, and a print starting and ending — and pauses, resumes or stops a print once an administrator grants this module control of that printer.
@@ -104,4 +104,4 @@ egress:
     ports: [443]
     from: process
     why: Polls for commands and button presses, and sends the farm board and notifications. Outbound only; the module serves no webhook and listens on no port of its own.
-    sends: Printer names and ids, states, progress, time left, file, material, temperatures, z height, dialog and refusal wording, outcome, printed time, filament, this module's principal, and the ids, names and usernames of admitted and waiting people. The token is in the request path.
+    sends: Printer names and ids, states, progress, time left, file, material, temperatures, z height, attention codes with buttons or wording, outcome, printed time, filament, module principal, admitted or waiting people's ids, names and usernames; unknown codes add a Prusa help link. Token in request path.

@@ -48,6 +48,7 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/events"
+	"github.com/nothingmn/telegram-printer-farm/internal/faults"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
 
@@ -554,27 +555,34 @@ func settled(held events.Event) string {
 }
 
 // needsPerson is the line a printer that waits on a human earns.
+//
+// A dialog carries a code and often no words, so the sentence comes from the fault
+// table: "needs you · the steel sheet isn't on the bed (13109) · Retry / Ignore /
+// Abort". A code the table does not carry keeps the machine's words when there are
+// any and gains Prusa's article for the number when there are not.
 func needsPerson(held events.Event) string {
 	line := "⚠ " + printer(held) + " needs you"
 
 	if held.Dialog != nil {
-		title := strings.TrimSpace(held.Dialog.Title)
-		if title == "" {
-			title = strings.TrimSpace(held.Dialog.Text)
+		machine := strings.TrimSpace(held.Dialog.Title)
+		if machine == "" {
+			machine = strings.TrimSpace(held.Dialog.Text)
 		}
 
-		if title != "" {
-			line += " · \"" + title + "\""
-		}
+		return line + " · " + faults.Sentence(held.Dialog.Code, machine, held.Dialog.Buttons)
+	}
 
+	issue, ok := held.Worst()
+	if !ok {
 		return line
 	}
 
-	if issue, ok := held.Worst(); ok && strings.TrimSpace(issue.Detail) != "" {
-		line += " · \"" + strings.TrimSpace(issue.Detail) + "\""
+	detail := strings.TrimSpace(issue.Detail)
+	if detail == "" {
+		return line
 	}
 
-	return line
+	return line + " · \"" + detail + "\""
 }
 
 // at is how far the print had got when it ended, said only when the machine

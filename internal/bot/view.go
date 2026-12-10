@@ -11,6 +11,7 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/events"
+	"github.com/nothingmn/telegram-printer-farm/internal/faults"
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
@@ -684,13 +685,7 @@ func carriesIssue(snapshot printer.Snapshot, reason string) bool {
 // needsLine is one printer waiting on a person: its name, the machine's own words for
 // what it is waiting for, and whether this chat has muted it.
 func needsLine(snapshot printer.Snapshot, muted func(deviceID string) bool) string {
-	line := nameOf(snapshot)
-
-	if dialog := dialogWording(snapshot); dialog != "" {
-		line += " — " + dialog
-	} else {
-		line += " — a dialog is waiting on the machine"
-	}
+	line := nameOf(snapshot) + " — " + attentionWording(snapshot)
 
 	if muted != nil && muted(snapshot.ID) {
 		return line + " · muted in this chat"
@@ -699,20 +694,40 @@ func needsLine(snapshot printer.Snapshot, muted func(deviceID string) bool) stri
 	return line
 }
 
-// dialogWording is what the machine says it is waiting on, when the record carried
-// its own words. It is shown and never branched on.
-func dialogWording(snapshot printer.Snapshot) string {
+// attentionWording is what a printer waiting on a person is waiting for, said in a
+// way somebody holding a phone can act on.
+//
+// The machine's own words win when it sent any; otherwise the code decides, through
+// the fault table, and a code the table does not know is carried through with Prusa's
+// article for it rather than guessed at. A machine that says nothing at all still reads
+// as a dialog, which is what this build said before it read codes.
+func attentionWording(snapshot printer.Snapshot) string {
 	for _, issue := range snapshot.Issues {
 		if issue.Reason != reasonAwaitingOperator {
 			continue
 		}
 
-		if held := oneLine(issue.Detail); held != "" {
-			return held
+		machine := snapshot.Dialogue.Words()
+		if machine == "" {
+			machine = oneLine(issue.Detail)
 		}
+
+		return faults.Sentence(snapshot.Dialogue.Code, machine, snapshot.Dialogue.Buttons)
+	}
+
+	// No issue, but the tree carries a dialog: the machine is asking, whatever the
+	// host made of it.
+	if snapshot.Dialogue.AsksAnything() {
+		return faults.Sentence(snapshot.Dialogue.Code, snapshot.Dialogue.Words(), snapshot.Dialogue.Buttons)
 	}
 
 	return ""
+}
+
+// dialogWording is what the machine says it is waiting on, when the record carried
+// its own words. It is shown and never branched on.
+func dialogWording(snapshot printer.Snapshot) string {
+	return snapshot.Dialogue.Words()
 }
 
 // quietLine is one printer nobody can hear from: why, and how long it has been.

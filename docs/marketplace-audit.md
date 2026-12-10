@@ -164,3 +164,15 @@ for the previous round.
 |---|---|---|---|
 | A refused delete must take the old screen's buttons away | Telegram refuses to delete a message older than 48 hours; the screen stayed with working buttons, so a stale key answered into the current screen | on a failed delete the module calls `editMessageReplyMarkup` with no buttons: text stays as history, keys do not | `TestAnOldScreenThatCannotBeDeletedLosesItsButtons` (proved to bite: without the fallback it reports "the buttons of the screen left behind were not removed: cleared []") |
 | Delete only after the new message id is saved | the delete could remove the replaced screen while the store still held it as the chat's screen, leaving a restart to repaint a message that no longer exists | `remember` now answers whether the write landed, and `PaintFresh` returns without deleting when it did not | `TestTheOldScreenGoesOnlyAfterTheNewIdIsSaved` (the assertion runs inside the delete call; with the save removed the replaced screen is not deleted at all) |
+
+## 0.2.7 — the printer's attention code reaches the chat
+
+| what | where it comes from | how it reads | held by |
+|---|---|---|---|
+| the dialog's code, buttons and (when sent) its words | the reserved `/dialog/*` subtree of the device state tree; an MK4 sends code and buttons and no text | `Dialogue` on the snapshot | `TestTheDialogComesOutOfTheStateTreeAsTheMachineSentIt`, `TestAFirmwareThatSaysWhatItWantsIsCarried`, `TestADialogThatClearsStopsAsking` |
+| a sentence for twenty-three faults | a table keyed on the last three digits of the code, so every model that shares a fault reads the same | our words, never Prusa's | `TestTheSteelSheetAndTheWrongFilamentAreCodesThisTableKnows`, `TestTheSameFaultReadsTheSameOnEveryPrinter` |
+| an unknown code | not guessed at | the number plus `help.prusa3d.com/en/<code>` | `TestACodeNobodyKnowsReadsAsACodeAndALink`, `TestACodeThisTableDoesNotKnowIsCarriedNotGuessed` |
+| the machine's own words | `/dialog/title`, `/dialog/text` where a firmware sends them | shown instead of the table's sentence, with the code after it | `TestTheMachinesOwnWordingWins` |
+
+`sends` was rewritten to declare the code, the buttons and the help link, within the same
+300-character ceiling.

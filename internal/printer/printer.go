@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -85,6 +86,95 @@ type Issue struct {
 	// Detail is the machine's own words, such as the title of a dialog. Show it
 	// to a person; do not branch on it.
 	Detail string
+}
+
+// Dialogue is what a printer is waiting on a person for, as its own state tree put
+// it.
+//
+// The code is the part worth branching on and the only part usually present: an MK4
+// raises an attention state with a code and three buttons and sends no title or text
+// at all. Title and Text are the machine's words when a firmware does send them, and
+// they are shown rather than parsed.
+type Dialogue struct {
+	// Code is the firmware's code for the dialog, such as 13109, and empty when it
+	// sent none.
+	Code string
+	// Title and Text are the heading and body the machine's screen shows.
+	Title string
+	Text  string
+	// Buttons are the labels the machine offers, in its own order.
+	Buttons []string
+}
+
+// AsksAnything reports whether the printer is waiting on a person.
+func (d Dialogue) AsksAnything() bool {
+	return d.Code != "" || d.Title != "" || d.Text != "" || len(d.Buttons) > 0
+}
+
+// Words is what the machine itself said about the dialog, title first. It is shown
+// and never branched on.
+func (d Dialogue) Words() string {
+	if title := oneLineText(d.Title); title != "" {
+		return title
+	}
+
+	return oneLineText(d.Text)
+}
+
+// oneLineText folds a machine's wording onto one line: a dialog's body is several
+// lines on a screen, and a line in a chat has one.
+func oneLineText(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// dialogueOf reads the reserved dialog subtree out of a state tree.
+func dialogueOf(tree map[string]json.RawMessage) Dialogue {
+	dialogue := Dialogue{
+		Code:    textValue(tree, PathDialogCode),
+		Title:   textValue(tree, PathDialogTitle),
+		Text:    textValue(tree, PathDialogText),
+		Buttons: textsValue(tree, PathDialogButtons),
+	}
+
+	return dialogue
+}
+
+// textValue is one path as a string, or empty when it is absent or is not one.
+func textValue(tree map[string]json.RawMessage, path string) string {
+	value, ok := tree[path]
+	if !ok {
+		return ""
+	}
+
+	text, err := textOf(value)
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(text)
+}
+
+// textsValue is one path as a list of strings, which is what the button labels are.
+func textsValue(tree map[string]json.RawMessage, path string) []string {
+	value, ok := tree[path]
+	if !ok {
+		return nil
+	}
+
+	var texts []string
+	if err := json.Unmarshal(value, &texts); err != nil {
+		return nil
+	}
+
+	kept := make([]string, 0, len(texts))
+
+	for _, text := range texts {
+		if held := strings.TrimSpace(text); held != "" {
+			kept = append(kept, held)
+		}
+	}
+
+	return kept
 }
 
 // Record is the typed device record this package folds in: the part of one
@@ -289,6 +379,11 @@ type Snapshot struct {
 	// Issues is what the host found wrong with the printer, worst first.
 	Issues []Issue
 
+	// Dialogue is what the printer is waiting on a person for, when it is waiting
+	// on one: the code it raised, its own words if it sent any, and the buttons it
+	// offers. It is empty when the machine is not asking anything.
+	Dialogue Dialogue
+
 	// Tree is every path the printer has reported, as it reported it, keyed by
 	// path. It is a copy: a caller may keep it or change it.
 	//
@@ -321,6 +416,7 @@ func (s State) Snapshot(at time.Time) Snapshot {
 		LastChange: s.lastChange.UTC(),
 		ObservedAt: at,
 		Issues:     copyIssues(s.record.Issues),
+		Dialogue:   dialogueOf(s.tree),
 		Tree:       copyTree(s.tree),
 	}
 

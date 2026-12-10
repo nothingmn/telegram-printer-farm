@@ -63,6 +63,15 @@ const (
 	// to says this and not "L42": a layer number would have to be derived from a
 	// layer height nothing here knows.
 	PathAxisZ = "/axis/z"
+
+	// The reserved dialog subtree: what the machine puts on its own screen while it
+	// waits for somebody. A Buddy-firmware printer usually sends the code and the
+	// buttons and no words at all, so the code is the part that is always there.
+	PathDialogID      = "/dialog/id"
+	PathDialogCode    = "/dialog/code"
+	PathDialogTitle   = "/dialog/title"
+	PathDialogText    = "/dialog/text"
+	PathDialogButtons = "/dialog/buttons"
 )
 
 // The state machine values PathState and PathJobState carry. They are named
