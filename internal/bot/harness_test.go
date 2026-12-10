@@ -56,8 +56,15 @@ type sender struct {
 	answers []telegram.AnswerCallbackQueryParams
 	posted  []int64
 	deleted []int64
-	next    int64
-	fail    error
+	cleared []int64
+
+	// deleteFail is what DeleteMessage answers when a test needs the removal to fail,
+	// which is what Telegram does for a message older than 48 hours.
+	deleteFail error
+	// deleteHook runs inside DeleteMessage, before it answers.
+	deleteHook func()
+	next       int64
+	fail       error
 	// editFail is what EditMessageText answers when a test needs an edit to fail.
 	editFail error
 }
@@ -94,7 +101,26 @@ func (s *sender) DeleteMessage(_ context.Context, chatID, messageID int64) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// deleteHook runs inside the call, which is how a test asks what the module had
+	// recorded at the moment it decided to remove the old screen.
+	if s.deleteHook != nil {
+		s.deleteHook()
+	}
+
+	if s.deleteFail != nil {
+		return s.deleteFail
+	}
+
 	s.deleted = append(s.deleted, messageID)
+
+	return nil
+}
+
+func (s *sender) ClearButtons(_ context.Context, chatID, messageID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.cleared = append(s.cleared, messageID)
 
 	return nil
 }

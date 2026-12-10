@@ -296,6 +296,25 @@ func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) err
 	return c.callWithin(ctx, "deleteMessage", sendTimeout, params, nil)
 }
 
+// ClearButtons removes the buttons from a message this module sent and leaves its text.
+//
+// It is what happens when a screen cannot be deleted: Telegram refuses to delete a
+// message older than 48 hours, and a screen left behind with its buttons still working is
+// a second control in a chat that is meant to hold one. The text stays as history.
+func (c *Client) ClearButtons(ctx context.Context, chatID, messageID int64) error {
+	params := struct {
+		ChatID      int64                `json:"chat_id"`
+		MessageID   int64                `json:"message_id"`
+		ReplyMarkup InlineKeyboardMarkup `json:"reply_markup"`
+	}{
+		ChatID:      chatID,
+		MessageID:   messageID,
+		ReplyMarkup: InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}},
+	}
+
+	return c.callWithin(ctx, "editMessageReplyMarkup", sendTimeout, params, nil)
+}
+
 // AnswerCallbackQuery clears the pending mark a button press leaves on a client.
 func (c *Client) AnswerCallbackQuery(ctx context.Context, params AnswerCallbackQueryParams) error {
 	return c.callWithin(ctx, "answerCallbackQuery", sendTimeout, params, nil)

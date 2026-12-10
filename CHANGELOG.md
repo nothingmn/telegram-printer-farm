@@ -7,6 +7,18 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.6 - 2026-12-08
+
+### Fixed
+
+- When Telegram refuses to delete the screen a command replaces — it refuses anything
+  older than 48 hours — that screen now loses its buttons instead of keeping them. A
+  screen left in the chat is then history; it is no longer a second set of controls
+  answering into a screen the chat does not hold.
+- The replaced screen is removed only once the store holds the new message id. Removing it
+  first could leave a chat whose saved screen was a message that no longer existed, which
+  a restart would then try to repaint.
+
 ## 0.2.5 - 2026-12-08
 
 ### Fixed

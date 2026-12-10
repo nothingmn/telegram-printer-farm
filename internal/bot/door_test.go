@@ -34,6 +34,10 @@ func (m *unanswered) DeleteMessage(ctx context.Context, chatID, messageID int64)
 	return m.inner.DeleteMessage(ctx, chatID, messageID)
 }
 
+func (m *unanswered) ClearButtons(ctx context.Context, chatID, messageID int64) error {
+	return m.inner.ClearButtons(ctx, chatID, messageID)
+}
+
 func (m *unanswered) AnswerCallbackQuery(ctx context.Context, params telegram.AnswerCallbackQueryParams) error {
 	return m.inner.AnswerCallbackQuery(ctx, params)
 }

@@ -94,6 +94,7 @@ type Sender interface {
 	EditMessageText(ctx context.Context, params telegram.EditMessageTextParams) (telegram.Message, error)
 	AnswerCallbackQuery(ctx context.Context, params telegram.AnswerCallbackQueryParams) error
 	DeleteMessage(ctx context.Context, chatID, messageID int64) error
+	ClearButtons(ctx context.Context, chatID, messageID int64) error
 }
 
 // Chat is one message being answered: what was said, where, by whom, and

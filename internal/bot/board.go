@@ -108,15 +108,25 @@ func (b *Board) PaintFresh(chatID int64, build Builder) error {
 			return sent, err
 		}
 
-		if sent.MessageID != 0 {
-			b.remember(chatID, sent.MessageID, page)
+		// The new id goes on record first, and the old screen is removed only once the
+		// store has it. A delete that raced the save would leave a chat whose saved
+		// screen is a message that no longer exists.
+		saved := sent.MessageID != 0 && b.remember(chatID, sent.MessageID, page) == nil
+
+		if !saved {
+			return sent, nil
 		}
 
 		if known && held.MessageID != 0 && held.MessageID != sent.MessageID {
 			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
-				// A screen somebody already cleared by hand is not a failure worth a
-				// second attempt: the new one is posted and is the chat's screen now.
 				b.logf("the screen chat %d held before could not be removed: %v", chatID, err)
+
+				// Telegram refuses to delete a message older than 48 hours. The screen
+				// stays, so its buttons go: a screen nobody can press is history, and one
+				// that still answers is a second control in a chat meant to hold one.
+				if err := b.client.ClearButtons(ctx, chatID, held.MessageID); err != nil {
+					b.logf("the buttons on the screen chat %d held before could not be removed: %v", chatID, err)
+				}
 			}
 		}
 
@@ -222,7 +232,7 @@ func (b *Board) Paint(chatID int64, build Builder) error {
 		}
 
 		if sent.MessageID != 0 {
-			b.remember(chatID, sent.MessageID, page)
+			_ = b.remember(chatID, sent.MessageID, page)
 		}
 
 		return sent, nil
@@ -234,9 +244,13 @@ func (b *Board) Paint(chatID int64, build Builder) error {
 // A failed write is logged rather than answered: the message is already on the
 // screen, and the cost of a lost id is one stale board above the next one, not a
 // person seeing nothing.
-func (b *Board) remember(chatID, messageID int64, page Page) {
+// remember records which message a chat's screen is, and answers whether the store took
+// it. A caller that is about to act on the answer — deleting the screen it replaces —
+// needs to know: without the new id on record, a restart repaints the old message and the
+// chat holds two.
+func (b *Board) remember(chatID, messageID int64, page Page) error {
 	if messageID == 0 {
-		return
+		return errors.New("bot: a message id of zero is not a screen")
 	}
 
 	b.mu.Lock()
@@ -244,7 +258,7 @@ func (b *Board) remember(chatID, messageID int64, page Page) {
 	b.mu.Unlock()
 
 	if b.store == nil {
-		return
+		return nil
 	}
 
 	err := b.store.Update(func(doc *store.Document) error {
@@ -261,5 +275,9 @@ func (b *Board) remember(chatID, messageID int64, page Page) {
 	})
 	if err != nil {
 		b.logf("the board's message id for chat %d was not saved: %v", chatID, err)
+
+		return err
 	}
+
+	return nil
 }
