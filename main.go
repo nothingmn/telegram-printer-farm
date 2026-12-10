@@ -83,7 +83,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.2.7")
+	release = extension.Version("0.2.8")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -443,6 +443,15 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Volume:   next.volume,
 			Muted:    next.muted,
 			Code:     bot.Code,
+			// Whether a printer is asking something is the feed's last reading of
+			// its dialog subtree, which is the same reading the board and the card
+			// draw. A print that ends with no outcome while this is true is the host
+			// closing a row, not news: the dialog message is already in the chat.
+			Asking: func(deviceID string) bool {
+				snapshot, known := next.feed.Snapshot(deviceID)
+
+				return known && snapshot.Dialogue.AsksAnything()
+			},
 			Outbox:   outbox,
 			SpeaksIn: func(chatID int64) bool { return next.store.Doc().SpeaksIn(chatID) },
 			Logf:     logf,

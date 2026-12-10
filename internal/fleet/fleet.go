@@ -298,3 +298,10 @@ func (h *Hands) HistoryBetween(ctx context.Context, from, to time.Time, limit in
 func (h *Hands) Command(ctx context.Context, id, verb string) (deviceapi.Result, error) {
 	return h.fleet.Command(ctx, deviceapi.CommandParams{ID: id, Verb: verb})
 }
+
+// CommandWith sends one capability verb with its arguments: a dialog action carries
+// the button the machine offered and the dialog it belongs to, and nothing else in
+// this build carries any.
+func (h *Hands) CommandWith(ctx context.Context, id, verb string, args map[string]string) (deviceapi.Result, error) {
+	return h.fleet.Command(ctx, deviceapi.CommandParams{ID: id, Verb: verb, Args: args})
+}

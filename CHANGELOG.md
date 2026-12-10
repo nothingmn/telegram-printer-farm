@@ -7,6 +7,52 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.8 - 2026-12-10
+
+### Fixed
+
+- One attention cycle is one message again. When a printer stops mid-print to ask
+  something, the platform ends the row it was running and opens a new one when the print
+  carries on, and it records the outcome of that interrupted row as "nobody said how it
+  ended". Announced as it arrived, one sheet warning read as `needs you`, then `the print
+  ended and the printer did not say how` at 0 percent, then `started` again — three
+  messages for one interruption, and the middle one alarming. A print that ends with no
+  outcome is now left unannounced while that printer has a dialog up: the message with the
+  buttons on it is the news.
+- The start that follows reads `▲ Hermes MK4 · resumed · dragon.gcode` rather than
+  `started` when it is the same printer and the same file within fifteen minutes of that
+  interrupted row, because the print never stopped. A different file, or a start more than
+  fifteen minutes later, is a plain start, and a restart forgets the interruption: a
+  process that did not see it happen says nothing about it.
+- A print that ends with no outcome and no dialog up says what is known in plainer words —
+  `the print ended and the printer did not say how` — with the last progress after it.
+
+### Added
+
+- The notification that says a printer needs you carries the machine's own buttons, in the
+  machine's order, so the question can be answered from the phone. They are read from the
+  dialog every time: the sheet question brings Retry, Ignore and Abort and the filament
+  question brings Change, Ok and Abort because the firmware sends them, not because this
+  module has a table of them. A dialog with more than three buttons is laid out three to a
+  row.
+- Pressing one of them answers the machine in two steps. The first press draws the label,
+  the printer and what the fault table says is wrong — `Ignore on Hermes MK4?` / `The
+  printer is saying the steel sheet isn't on the bed (13109).` — with `Confirm` and the
+  button's own label to send it, and `Cancel` to put the question back. The second press
+  re-reads the dialog and sends the machine's own `core.command.dialog_action` with the
+  button and the dialog id; a question that has changed, or one that is gone, is refused
+  and nothing is sent.
+- Answering a dialog is an administrator's action and takes the same operate grant as
+  pause, resume and stop: without it the message names the grant an administrator has to
+  write, exactly as the printer's card does.
+
+### Changed
+
+- A waiting join request's Deny button carries `ny` where it carried `dn`, because a
+  dialog's Cancel is `dn` and one payload cannot mean two things. A refusal prompt drawn by
+  0.2.7 and pressed after this upgrade is not one this release knows; the request itself
+  expires within a day, and the next request draws a fresh prompt.
+
 ## 0.2.7 - 2026-12-10
 
 ### Added

@@ -54,6 +54,11 @@ const (
 	// VerbStop stops a print and loses whatever is on the bed. The guard accepts
 	// it in PRINTING, PAUSED and ATTENTION.
 	VerbStop = "core.command.stop_print"
+	// VerbDialogAction answers the question the machine is asking, by the button
+	// the person pressed and the dialog it belongs to. It is the one verb that
+	// takes arguments, and the device declares it as
+	// core.command.dialog_action with #button and #dialog_id.
+	VerbDialogAction = "core.command.dialog_action"
 )
 
 // Printers is the fleet as a handler sees it.
@@ -73,6 +78,11 @@ type Printers interface {
 	History(ctx context.Context, limit int) ([]deviceapi.Job, error)
 	// Command sends one capability verb to one printer.
 	Command(ctx context.Context, id, verb string) (deviceapi.Result, error)
+	// CommandWith sends one capability verb with the arguments it carries. A
+	// dialog action is the only verb in this build that takes any: the button the
+	// machine offered and the dialog it belongs to, both as text, because that is
+	// how the capability declares them (#button and #dialog_id).
+	CommandWith(ctx context.Context, id, verb string, args map[string]string) (deviceapi.Result, error)
 }
 
 // Queue is what a handler hands a message to. *telegram.Queue satisfies it.
@@ -132,6 +142,12 @@ type Chat struct {
 	// handle, and may be nil: a screen then shows what the store holds, which is the
 	// id until somebody learns better.
 	Profiles *Profile
+
+	// Pendings remembers which printer a message in this chat was turned into a
+	// dialog confirmation for, so Cancel can put the question back. It may be nil: a
+	// handler built without it then says nothing can be restored rather than guessing
+	// at a printer.
+	Pendings *Pendings
 
 	// Control answers whether this module may operate a printer, and may be nil:
 	// a handler then offers what the guard accepts, which is what this build did

@@ -96,6 +96,10 @@ type Issue struct {
 // at all. Title and Text are the machine's words when a firmware does send them, and
 // they are shown rather than parsed.
 type Dialogue struct {
+	// ID is the firmware's own name for this dialog. A dialog action carries it back
+	// unchanged, so the printer answers the question that is on its screen and not
+	// the one the presser thought was there.
+	ID string
 	// Code is the firmware's code for the dialog, such as 13109, and empty when it
 	// sent none.
 	Code string
@@ -130,6 +134,7 @@ func oneLineText(text string) string {
 // dialogueOf reads the reserved dialog subtree out of a state tree.
 func dialogueOf(tree map[string]json.RawMessage) Dialogue {
 	dialogue := Dialogue{
+		ID:      textValue(tree, PathDialogID),
 		Code:    textValue(tree, PathDialogCode),
 		Title:   textValue(tree, PathDialogTitle),
 		Text:    textValue(tree, PathDialogText),
@@ -138,6 +143,12 @@ func dialogueOf(tree map[string]json.RawMessage) Dialogue {
 
 	return dialogue
 }
+
+// DialogueOf reads the reserved dialog subtree out of a state tree a caller holds
+// rather than out of a snapshot: a device's record carries the same paths, and a
+// button press is answered against the record the printer has now, not against the
+// reading a message was drawn from.
+func DialogueOf(tree map[string]json.RawMessage) Dialogue { return dialogueOf(tree) }
 
 // textValue is one path as a string, or empty when it is absent or is not one.
 func textValue(tree map[string]json.RawMessage, path string) string {

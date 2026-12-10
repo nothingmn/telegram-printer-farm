@@ -196,8 +196,17 @@ type farm struct {
 
 	mu       sync.Mutex
 	commands []string
+	argued   []command
 	reads    int
 	readFor  map[string]int
+}
+
+// command is one verb with the arguments it carried. A dialog action is the only
+// verb in this build that has any, and the two it carries are what a test reads.
+type command struct {
+	id   string
+	verb string
+	args map[string]string
 }
 
 func (f *farm) Snapshots() []printer.Snapshot { return f.snapshots }
@@ -254,11 +263,28 @@ func (f *farm) Command(_ context.Context, id, verb string) (deviceapi.Result, er
 	return f.commandResult, f.commandErr
 }
 
+func (f *farm) CommandWith(_ context.Context, id, verb string, args map[string]string) (deviceapi.Result, error) {
+	f.mu.Lock()
+	f.commands = append(f.commands, id+" "+verb)
+	f.argued = append(f.argued, command{id: id, verb: verb, args: args})
+	f.mu.Unlock()
+
+	return f.commandResult, f.commandErr
+}
+
 func (f *farm) sent() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	return append([]string(nil), f.commands...)
+}
+
+// withArguments is every command that carried any, in the order they were sent.
+func (f *farm) withArguments() []command {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]command(nil), f.argued...)
 }
 
 // ---- builders -------------------------------------------------------------
@@ -478,6 +504,7 @@ func newHarness(t *testing.T) *harness {
 			Client:    recorder,
 			Guard:     guard,
 			Board:     board,
+			Pendings:  NewPendings(),
 			Store:     stored,
 			Now:       now,
 			Logf:      written.logf,

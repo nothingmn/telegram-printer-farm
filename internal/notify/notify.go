@@ -12,14 +12,30 @@
 // # What is announced, and what is not
 //
 //   - a print starting, and a print ending — finished, failed, cancelled, or
-//     unknown, which is "I don't know how it ended" and never "failed";
+//     ended with no outcome at all, which is "the print ended and the printer did
+//     not say how" and never "failed";
 //   - a printer that needs a person: `awaiting_operator`, which means a dialog is
-//     up and nothing happens until somebody answers it.
+//     up and nothing happens until somebody answers it, with the machine's own
+//     buttons on the message so it can be answered from the phone.
 //
 // Never progress: a farm of eight printers would send fifty messages a day and a
 // person would stop reading all of them. Never a printer that merely went quiet
 // or departed: a printer switched off overnight is not an alert, and `departed`
 // is the issue reason that says exactly that.
+//
+// # An attention dialog is one event, not three
+//
+// The host ends a job row the moment a printer drops into ATTENTION and opens a
+// fresh one when the print carries on, and the outcome it records for the first is
+// `unknown` because nobody told it how the interrupted row ended. Announced as it
+// arrives, one sheet warning mid-print reads as needs-you, then "ended and did not
+// say how" at 0 percent, then started again — three messages for one interruption,
+// and the middle one is the alarming one. So a settled frame with no outcome is
+// not announced while the printer has a dialog up: the person already knows, from
+// the message that has the machine's buttons on it. The note is kept per printer
+// with its file and the moment, and the start that follows within ResumeAfter of
+// the same file says "resumed" rather than "started", because that is what
+// happened: the print never stopped.
 //
 // # Not a queue, and not a send
 //
@@ -64,6 +80,15 @@ const (
 // A dialog that stays up for an hour is one printer asking once every ten
 // minutes, not sixty times.
 const AttentionRepeat = 10 * time.Minute
+
+// ResumeAfter is how long an interrupted print may take to come back and still
+// read as the same print carrying on.
+//
+// The host closes the row and opens a new one in the same breath, so the start
+// follows the settle by seconds. Fifteen minutes is a person answering the dialog,
+// not a new print queued behind the old one: past it, a start of the same file is a
+// start, and saying otherwise would dress a fresh print up as a resumption.
+const ResumeAfter = 15 * time.Minute
 
 // Poster is where a notification goes. *telegram.Queue's send satisfies it
 // through the adapter in main, so this package holds no queue.
@@ -116,6 +141,10 @@ type Options struct {
 	Muted func(chatID int64, deviceID string) bool
 	// Code is the short stable id a printer's buttons carry.
 	Code func(deviceID string) string
+	// Asking reports whether a printer has a dialog up right now — the machine is
+	// waiting on a person for something. Nil means the question is never asked, and
+	// a print that ends with no outcome is announced like any other.
+	Asking func(deviceID string) bool
 	// Outbox is where a message is written down before it is queued, so one
 	// Telegram has not taken survives the process. Nil is a module with no
 	// store: it sends and forgets, which is all such an install can do.
@@ -138,11 +167,23 @@ type Notifier struct {
 
 	mu           sync.Mutex
 	attention    map[string]time.Time
+	interrupted  map[string]interruption
 	sent         int
 	skipped      int
 	failed       int
 	warnedNoChat bool
 	warnedOutbox bool
+}
+
+// interruption is one print that ended with no outcome while its printer was
+// asking something: the file it was printing, and when the frame arrived.
+//
+// It is memory and not a record. A restart loses it and the start that follows
+// reads as a start, which is the honest answer for a process that did not see the
+// interruption happen.
+type interruption struct {
+	file string
+	at   time.Time
 }
 
 // New builds a notifier over a poster.
@@ -171,7 +212,13 @@ func New(options Options, poster Poster) *Notifier {
 		options.Code = func(string) string { return "" }
 	}
 
-	return &Notifier{options: options, poster: poster, outbox: options.Outbox, attention: map[string]time.Time{}}
+	return &Notifier{
+		options:     options,
+		poster:      poster,
+		outbox:      options.Outbox,
+		attention:   map[string]time.Time{},
+		interrupted: map[string]interruption{},
+	}
 }
 
 // Announce hands one event to every chat that wants it.
@@ -181,20 +228,31 @@ func New(options Options, poster Poster) *Notifier {
 func (n *Notifier) Announce(held events.Event) {
 	switch held.Kind {
 	case events.JobStarted:
-		n.each(held, VolumeAll, started(held))
+		n.each(held, VolumeAll, n.startLine(held), buttons(n.options.Code(held.DeviceID)))
 	case events.JobSettled:
+		// A print that ends while its printer is asking something is the host
+		// closing one row and about to open another. Nothing is announced: the
+		// dialog message is the news, and an "ended, no outcome" behind it reads as
+		// a failure the machine has not reported.
+		if held.Outcome == events.OutcomeUnknown && n.asking(held.DeviceID) {
+			n.withhold(held)
+
+			return
+		}
+
 		volume := VolumeAll
 		if errorsOnly(held) {
 			volume = VolumeErrors
 		}
 
-		n.each(held, volume, settled(held))
+		n.each(held, volume, settled(held), buttons(n.options.Code(held.DeviceID)))
 	case events.IssuesChanged:
 		if !held.NeedsPerson() || !n.first(held) {
 			return
 		}
 
-		n.each(held, VolumeErrors, needsPerson(held))
+		n.each(held, VolumeErrors, needsPerson(held),
+			AttentionKeys(n.options.Code(held.DeviceID), dialogButtonLabels(held.Dialog)))
 	}
 }
 
@@ -219,8 +277,9 @@ func (n *Notifier) CatchUp(from, to time.Time, jobs []deviceapi.Job) {
 }
 
 // each sends one message to every chat whose volume admits it and which has not
-// muted this printer.
-func (n *Notifier) each(held events.Event, least string, text string) {
+// muted this printer. markup is what the message carries under it, decided by the
+// caller: the standard two keys, or the machine's own dialog buttons.
+func (n *Notifier) each(held events.Event, least, text string, markup *telegram.InlineKeyboardMarkup) {
 	if len(n.options.Chats()) == 0 {
 		n.warnNoChat()
 
@@ -240,7 +299,7 @@ func (n *Notifier) each(held events.Event, least string, text string) {
 			continue
 		}
 
-		n.post(chat, text, buttons(n.options.Code(held.DeviceID)), held.Kind, held.JobID)
+		n.post(chat, text, markup, held.Kind, held.JobID)
 	}
 }
 
@@ -449,6 +508,60 @@ func (n *Notifier) first(held events.Event) bool {
 	return true
 }
 
+// asking reports whether a printer has a dialog up right now. A notifier built
+// without the question never suppresses anything, which is what an install that
+// wires no fleet answer should do.
+func (n *Notifier) asking(deviceID string) bool {
+	return n.options.Asking != nil && n.options.Asking(deviceID)
+}
+
+// withhold notes that a print ended with no outcome while its printer was asking
+// something, so the start that follows can say what actually happened.
+func (n *Notifier) withhold(held events.Event) {
+	at := n.options.Now()
+
+	n.mu.Lock()
+	n.interrupted[held.DeviceID] = interruption{file: held.File, at: at}
+	n.mu.Unlock()
+
+	n.options.Logf("%s ended %q with no outcome while it is asking something; nothing is announced",
+		printer(held), held.File)
+}
+
+// startLine is the line a print beginning earns: "resumed" when it is the same
+// print carrying on after an interruption that was already announced as a dialog,
+// and "started" otherwise.
+func (n *Notifier) startLine(held events.Event) string {
+	if n.take(held) {
+		return resumed(held)
+	}
+
+	return started(held)
+}
+
+// take answers whether this start is the continuation of a print that ended with no
+// outcome while the printer was asking, and forgets the note either way.
+//
+// One start answers it: a print that did not come back is not going to, and a note
+// left behind would make every start of that printer look like a resumption. A
+// start with no file name is never a resumption, because the module cannot say
+// which file came back.
+func (n *Notifier) take(held events.Event) bool {
+	now := n.options.Now()
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	kept, known := n.interrupted[held.DeviceID]
+	if !known {
+		return false
+	}
+
+	delete(n.interrupted, held.DeviceID)
+
+	return now.Sub(kept.at) <= ResumeAfter && held.File != "" && held.File == kept.file
+}
+
 // Counts is what the status route answers about this notifier.
 //
 // sent is what arrived: a message whose receipt said nil, which is the only event
@@ -511,9 +624,92 @@ func buttons(code string) *telegram.InlineKeyboardMarkup {
 	}}}
 }
 
+// DialogPerRow is how many of the machine's buttons one row of a phone holds.
+//
+// A dialog offers two or three buttons and a machine may offer more. Telegram wraps
+// a row that does not fit the screen, and a row of six is a row of unreadable
+// slivers, so the keys are dealt out three at a time in the machine's own order.
+const DialogPerRow = 3
+
+// AttentionKeys is the machine's own buttons, in the machine's order, under the
+// message that says the printer is asking.
+//
+// Nothing here is keyed by fault code. A dialog carries its buttons and they are
+// read out of it: the sheet question offers Retry, Ignore and Abort and the filament
+// question offers Change, Ok and Abort because the firmware says so, and a table in
+// this package that named them would be a second source of truth that goes stale on
+// the next firmware. What the code decides is the sentence in the message, and that
+// is internal/faults.
+//
+// A dq payload names the printer by its short code and the button by its place in
+// the list: the label is not bounded and callback_data is 64 bytes. The label is what
+// a person reads and the index is what travels, so a long label costs the button
+// nothing.
+//
+// The card and the mute stay underneath. A dialog gives a person a way to answer the
+// machine; it does not take away the way back to the printer or the way to silence it.
+func AttentionKeys(code string, labels []string) *telegram.InlineKeyboardMarkup {
+	if code == "" || len(labels) == 0 {
+		return buttons(code)
+	}
+
+	row := make([]telegram.InlineKeyboardButton, 0, DialogPerRow)
+	rows := make([][]telegram.InlineKeyboardButton, 0, len(labels)/DialogPerRow+1)
+
+	for index, label := range labels {
+		label = strings.TrimSpace(label)
+		if label == "" {
+			// The place in the list is what a press carries, so an empty label is
+			// skipped and the buttons after it keep their own index.
+			continue
+		}
+
+		row = append(row, telegram.InlineKeyboardButton{
+			Text:         clipText(label, maxButtonText),
+			CallbackData: fmt.Sprintf("dq:%s:%d", code, index),
+		})
+
+		if len(row) == DialogPerRow {
+			rows = append(rows, row)
+			row = make([]telegram.InlineKeyboardButton, 0, DialogPerRow)
+		}
+	}
+
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+
+	if len(rows) == 0 {
+		return buttons(code)
+	}
+
+	return &telegram.InlineKeyboardMarkup{InlineKeyboard: append(rows, []telegram.InlineKeyboardButton{
+		{Text: "Card", CallbackData: "c:" + code},
+		{Text: "Mute this printer", CallbackData: "mt:" + code},
+	})}
+}
+
+// maxButtonText is how many characters of a machine's label a key shows: Telegram
+// refuses a longer one, and the ellipsis an elided label ends with is one of them.
+const maxButtonText = 63
+
 // started is the line a print beginning earns.
 func started(held events.Event) string {
 	line := "▶ " + printer(held) + " started"
+
+	if held.File != "" {
+		line += " · " + held.File
+	}
+
+	return line
+}
+
+// resumed is the line a print that carried on earns, and it is deliberately not
+// "started": the print never stopped, the host closed one row and opened another
+// while the printer asked something, and "started" three messages into an
+// interruption is what made the operator ask whether the print had failed.
+func resumed(held events.Event) string {
+	line := "▲ " + printer(held) + " · resumed"
 
 	if held.File != "" {
 		line += " · " + held.File
@@ -548,7 +744,7 @@ func settled(held events.Event) string {
 	case events.OutcomeCancelled:
 		return "✖ " + name + " · " + file + " · cancelled" + at(held)
 	case events.OutcomeUnknown:
-		return "? " + name + " · " + file + " · I don't know how it ended — the printer said nothing" + at(held)
+		return "? " + name + " · " + file + " · the print ended and the printer did not say how" + at(held)
 	}
 
 	return "? " + name + " · " + file + " · ended" + at(held)
@@ -561,16 +757,11 @@ func settled(held events.Event) string {
 // Abort". A code the table does not carry keeps the machine's words when there are
 // any and gains Prusa's article for the number when there are not.
 func needsPerson(held events.Event) string {
-	line := "⚠ " + printer(held) + " needs you"
-
 	if held.Dialog != nil {
-		machine := strings.TrimSpace(held.Dialog.Title)
-		if machine == "" {
-			machine = strings.TrimSpace(held.Dialog.Text)
-		}
-
-		return line + " · " + faults.Sentence(held.Dialog.Code, machine, held.Dialog.Buttons)
+		return AttentionText(printer(held), held.Dialog.Code, dialogWords(held.Dialog), held.Dialog.Buttons)
 	}
+
+	line := "⚠ " + printer(held) + " needs you"
 
 	issue, ok := held.Worst()
 	if !ok {
@@ -584,6 +775,45 @@ func needsPerson(held events.Event) string {
 
 	return line + " · \"" + detail + "\""
 }
+
+// AttentionText is the line a printer that waits on a person earns, said from the
+// parts a caller holds rather than from an event.
+//
+// It is here rather than in a caller because the notification and the message a Cancel
+// puts back are the same sentence, and one of them must not drift from the other. The
+// caller that has a printer.Snapshot hands in that reading's code, its own words and
+// its buttons; the caller with the event hands in the same three.
+func AttentionText(name, code, machine string, buttons []string) string {
+	return "⚠ " + name + " needs you · " + faults.Sentence(code, machine, buttons)
+}
+
+// dialogWords is the machine's own heading or body, whichever it sent, folded onto one
+// line: a dialog's body is several lines on a screen and a message in a chat has one.
+func dialogWords(dialog *events.Dialog) string {
+	if dialog == nil {
+		return ""
+	}
+
+	if title := oneLine(dialog.Title); title != "" {
+		return title
+	}
+
+	return oneLine(dialog.Text)
+}
+
+// dialogButtonLabels is the labels a dialog offers, and none for a printer that has
+// no dialog up: an issues frame can carry the reason without the dialog when the host
+// saw it in the issue list alone.
+func dialogButtonLabels(dialog *events.Dialog) []string {
+	if dialog == nil {
+		return nil
+	}
+
+	return dialog.Buttons
+}
+
+// oneLine folds a machine's wording onto one line.
+func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 // at is how far the print had got when it ended, said only when the machine
 // reported a progress.

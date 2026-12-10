@@ -176,3 +176,29 @@ for the previous round.
 
 `sends` was rewritten to declare the code, the buttons and the help link, within the same
 300-character ceiling.
+
+## 0.2.8 — one attention cycle is one message, and the machine's buttons answer it
+
+| what | where it comes from | how it reads | held by |
+|---|---|---|---|
+| the settle of a row the host ended because the printer dropped into ATTENTION | `Asking`, asked per printer and answered from the feed's last reading of the dialog subtree | nothing is announced: the message with the buttons on it is the news | `TestASettledFrameWhileThePrinterIsAskingIsSilent` |
+| the start that follows it | the same printer and the same file, within fifteen minutes of that row | `▲ Hermes MK4 · resumed · dragon.gcode` | `TestAPrintThatCarriesOnReadsAsResumed`, `TestAStartOfAnotherFileIsAStart`, `TestAStartLongAfterTheInterruptionIsAStart` |
+| a settle with no outcome and no dialog up | the platform's `unknown` outcome | `the print ended and the printer did not say how`, with the last progress | `TestAnUnknownEndIsNeverAFailure` (the existing sentence, rewritten) |
+| the dialog's buttons on the notification | `events.Event.Dialog.Buttons`, one key per label, three to a row | `dq:<code>:<index>`; the label never travels in the payload | `TestANeedsYouMessageCarriesThatDialogsButtons`, `TestADialogsButtonsStayInsideOnePayload` |
+| a press on one of them | the record's `/dialog/*` subtree, re-read now, never the reading the message was drawn from | `Ignore on Hermes MK4?` with the fault table's sentence, `Confirm`, and the label itself; nothing sent | `TestADialogPressDrawsAConfirmationAndSendsNothing`, `TestAnAdminPressingADialogButtonDrawsTheConfirmation` |
+| a press with no question, or beyond the live buttons | the same read | `That question is no longer on the printer. Nothing was sent.`, buttons removed | `TestADialogPressWithNoQuestionOnThePrinterIsRefused`, `TestADialogPressBeyondTheLiveButtonsIsRefused` |
+| a press from somebody who is not an admin | the store, re-checked at the press | the existing refusal, and no command | `TestANonAdminPressingADialogButtonIsRefused` |
+| a press without the operate grant | `Chat.permission`, the same question the card asks | the card's refusal and the exact `POST /api/v1/grants/device/<id>` request, and no command | `TestADialogPressWithoutTheOperateGrantNamesTheGrant` |
+| the second press | the live label and the live dialog id | `core.command.dialog_action` with `button` and `dialog_id`, and nothing else | `TestTheSecondPressSendsTheMachinesButton` |
+| a label that has moved on | the digest of the label the confirmation was drawn for | `The question changed…`, nothing sent, the live buttons put back | `TestAConfirmationWithAnotherQuestionIsRefused` |
+| Cancel | the code kept for that chat's message | the attention line and the machine's buttons again | `TestACancelPutsTheQuestionBack` |
+
+The sentences a person reads about a fault — the notification, the consequence under the
+confirmation, and the line Cancel puts back — come from one place: the fault table for the
+code, in this module's own words. Nothing in the button path is keyed by a
+code, which is what `TestANeedsYouMessageCarriesThatDialogsButtons` holds by announcing the
+sheet question and the filament question one after the other and reading each message's
+keys.
+
+`sends` is unchanged: the button labels were already declared as `buttons or wording`, and
+the two values that answer a dialog go to the printer and never to Telegram.

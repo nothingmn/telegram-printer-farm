@@ -51,13 +51,27 @@ const (
 	cbRemove = "prm"
 	// cbLetIn admits one waiting person: "lt:<id>".
 	cbLetIn = "lt"
-	// cbDeny refuses one: "dn:<id>".
-	cbDeny = "dn"
+	// cbDeny refuses one: "ny:<id>". It carries `ny` because a dialog's Cancel is
+	// `dn`, and one closed set of payloads cannot spend a verb twice: a press is
+	// read as a verb and an argument, and two meanings for one word is a button
+	// whose effect depends on which release drew it.
+	cbDeny = "ny"
 	// cbVolume sets this chat's volume: "alv:<all|errors|off>".
 	cbVolume = "alv"
 	// cbAlertsMute mutes or unmutes one printer from the alerts screen:
 	// "am:<code>". It is the mute this chat already holds, not a second one.
 	cbAlertsMute = "am"
+	// cbDialogAsk answers the machine's own dialog with the button a person
+	// pressed on the needs-you message: "dq:<code>:<index>". The index is the
+	// button's place in the list the printer sent, because the label is the
+	// machine's and is not bounded.
+	cbDialogAsk = "dq"
+	// cbDialogYes is the second press, on the confirmation that press drew:
+	// "dy:<code>:<index>:<hash>". The hash is of the label the confirmation was
+	// drawn for, so a question that has moved on is refused rather than answered.
+	cbDialogYes = "dy"
+	// cbDialogNo puts the question back: "dn".
+	cbDialogNo = "dn"
 )
 
 // MaxCallbackBytes is what Telegram carries in one button. A test holds every
@@ -166,6 +180,12 @@ func (r *Runner) route(ctx context.Context, chat *Chat, verb, argument string) (
 		return "Saved.", r.done(chat, func() error { return setVolume(chat, argument) })
 	case cbAlertsMute:
 		return "Saved.", r.done(chat, func() error { return toggleMute(chat, argument) })
+	case cbDialogAsk:
+		return "Checking the printer.", r.done(chat, func() error { return chat.AskDialog(argument) })
+	case cbDialogYes:
+		return "Doing it.", r.done(chat, func() error { return chat.ConfirmDialog(argument) })
+	case cbDialogNo:
+		return "Nothing sent.", r.done(chat, func() error { return chat.RestoreDialog() })
 	case cbPerson:
 		id, err := strconv.ParseInt(argument, 10, 64)
 		if err != nil || id == 0 {
@@ -211,7 +231,7 @@ func (r *Runner) done(chat *Chat, run func() error) bool {
 // isAdminAction reports whether a payload is one only an admin may use.
 func isAdminAction(verb string) bool {
 	switch verb {
-	case cbPeople, cbPerson, cbRemove, cbLetIn, cbDeny:
+	case cbPeople, cbPerson, cbRemove, cbLetIn, cbDeny, cbDialogAsk, cbDialogYes:
 		return true
 	}
 

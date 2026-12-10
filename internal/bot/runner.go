@@ -130,6 +130,7 @@ type Runner struct {
 	door     *Door
 	control  *Control
 	profiles *Profile
+	pendings *Pendings
 	farmName string
 	offsets  Offsets
 	now      func() time.Time
@@ -179,6 +180,7 @@ func NewRunner(options RunnerOptions, wire Wire) *Runner {
 		door:        wire.Door,
 		control:     wire.Control,
 		profiles:    wire.Profiles,
+		pendings:    NewPendings(),
 		farmName:    wire.FarmName,
 		offsets:     wire.Offsets,
 		now:         options.Now,
@@ -417,6 +419,7 @@ func (r *Runner) chatOf(chatID, messageID int64, user telegram.User, args []stri
 		Door:      r.door,
 		Control:   r.control,
 		Profiles:  r.profiles,
+		Pendings:  r.pendings,
 		Store:     r.store(),
 		Now:       r.now().UTC(),
 		Logf:      r.logf,

@@ -154,7 +154,7 @@ func TestAnUnknownEndIsNeverAFailure(t *testing.T) {
 		t.Fatalf("an unknown end was rendered as a failure: %q", messages[0].text)
 	}
 
-	if !strings.Contains(messages[0].text, "don't know how it ended") {
+	if !strings.Contains(messages[0].text, "the print ended and the printer did not say how") {
 		t.Fatalf("the message does not say what is known: %q", messages[0].text)
 	}
 
