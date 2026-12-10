@@ -313,9 +313,14 @@ func consequence(code string) string {
 func confirmationKeys(code string, index int, label string) *telegram.InlineKeyboardMarkup {
 	data := fmt.Sprintf("dy:%s:%d:%s", code, index, labelHash(label))
 
+	// Two buttons, and the label travels inside the one that answers.
+	//
+	// This used to be three: a Confirm and the bare label side by side, both carrying
+	// the same answer, with Cancel underneath. A machine that offers Abort put "Abort"
+	// next to "Confirm", which reads as aborting the print rather than as the button
+	// that sends Abort, and gave a person two keys doing one thing.
 	return keyboard(
-		[]telegram.InlineKeyboardButton{btn("Confirm", data), btn(clipText(label, 32), data)},
-		[]telegram.InlineKeyboardButton{btn("Cancel", "dn")},
+		[]telegram.InlineKeyboardButton{btn("Confirm "+clipText(label, 32), data), btn("Cancel", "dn")},
 	)
 }
 

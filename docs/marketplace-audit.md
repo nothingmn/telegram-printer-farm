@@ -238,3 +238,9 @@ line for a print that ended with no outcome — which was covered by `outcome`.
 | what | why | held by |
 |---|---|---|
 | the "needs you" window keys on device and fault code, not the device alone | a cleared filament mismatch opened a ten-minute window that swallowed the next, different fault, so the operator was told about the first and not the second | `TestASecondFaultInsideTheWindowIsStillNews` (proved to bite: with the printer-only key it reports "1 messages for two different faults, want 2"), `TestTheSameFaultIsStillSaidOncePerWindow` |
+
+## 0.2.12 — one key per choice
+
+| what | why | held by |
+|---|---|---|
+| the confirmation draws `Confirm LABEL` and `Cancel`, one row | three buttons where two carried the same answer put a machine's "Abort" beside "Confirm", reading as aborting the print rather than sending the machine's Abort | `TestADialogPressDrawsAConfirmationAndSendsNothing` (asserts one row, the label inside Confirm, Cancel carrying dn) |

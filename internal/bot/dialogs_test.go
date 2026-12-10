@@ -236,20 +236,23 @@ func TestADialogPressDrawsAConfirmationAndSendsNothing(t *testing.T) {
 		}
 	}
 
-	if len(keys.InlineKeyboard) != 2 {
-		t.Fatalf("the confirmation carries %d rows: %+v", len(keys.InlineKeyboard), keys.InlineKeyboard)
+	// One row, two keys. The label travels inside the key that answers, because a
+	// machine that offers Abort otherwise puts "Abort" next to "Confirm" — which reads
+	// as aborting the print rather than as the button that sends Abort.
+	if len(keys.InlineKeyboard) != 1 || len(keys.InlineKeyboard[0]) != 2 {
+		t.Fatalf("the confirmation carries %+v", keys.InlineKeyboard)
 	}
 
-	if keys.InlineKeyboard[0][0].Text != "Confirm" || keys.InlineKeyboard[0][1].Text != "Ignore" {
-		t.Fatalf("the first row reads %+v", keys.InlineKeyboard[0])
+	if keys.InlineKeyboard[0][0].Text != "Confirm Ignore" {
+		t.Fatalf("the first button reads %q", keys.InlineKeyboard[0][0].Text)
 	}
 
-	if keys.InlineKeyboard[0][1].CallbackData != data {
-		t.Fatalf("the label button carries %q and Confirm carries %q", keys.InlineKeyboard[0][1].CallbackData, data)
+	if keys.InlineKeyboard[0][0].CallbackData != data {
+		t.Fatalf("Confirm carries %q and the press carried %q", keys.InlineKeyboard[0][0].CallbackData, data)
 	}
 
-	if keys.InlineKeyboard[1][0].Text != "Cancel" || keys.InlineKeyboard[1][0].CallbackData != "dn" {
-		t.Fatalf("the second row reads %+v", keys.InlineKeyboard[1])
+	if keys.InlineKeyboard[0][1].Text != "Cancel" || keys.InlineKeyboard[0][1].CallbackData != "dn" {
+		t.Fatalf("the second button reads %+v", keys.InlineKeyboard[0][1])
 	}
 }
 

@@ -7,6 +7,16 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.12 - 2026-12-10
+
+### Changed
+
+- The confirmation that precedes answering a printer's dialog is two buttons on one row:
+  "Confirm" followed by the machine's own label, and "Cancel". It used to draw three —
+  Confirm and the bare label side by side, both sending the same answer, with Cancel
+  underneath — so a printer offering Abort put "Abort" next to "Confirm", which reads as
+  aborting the print rather than as the button that sends Abort.
+
 ## 0.2.11 - 2026-12-10
 
 ### Fixed
