@@ -7,6 +7,16 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.2.11 - 2026-12-10
+
+### Fixed
+
+- A second fault inside ten minutes is announced. The "needs you" repeat window was keyed
+  on the printer, so a farm that cleared a filament mismatch and then lost its steel sheet
+  was told about the first and not the second. The window is keyed on the question now: a
+  fault the printer has just raised is news whatever it raised a moment ago, and the same
+  fault repeated inside the window is still one message.
+
 ## 0.2.10 - 2026-12-10
 
 ### Fixed

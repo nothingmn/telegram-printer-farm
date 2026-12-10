@@ -232,3 +232,9 @@ line for a print that ended with no outcome — which was covered by `outcome`.
 |---|---|---|
 | `/dialog/id` is read as a token, not as text | the id is a number and the answering command takes an integer; reading it as text yielded an empty id, which the host refused as malformed, so a press did nothing at the printer | `TestANumericDialogIDReachesTheCommand` (proved to bite: with the old reader it reports "0 commands carried arguments, want one") |
 | a question with no id is refused, not sent | a command cannot be built without an integer id, and sending an empty one fails at the host with wording nobody can act on | `TestAQuestionWithNoIDIsNotAnswered` |
+
+## 0.2.11 — the repeat window is keyed on the fault
+
+| what | why | held by |
+|---|---|---|
+| the "needs you" window keys on device and fault code, not the device alone | a cleared filament mismatch opened a ten-minute window that swallowed the next, different fault, so the operator was told about the first and not the second | `TestASecondFaultInsideTheWindowIsStillNews` (proved to bite: with the printer-only key it reports "1 messages for two different faults, want 2"), `TestTheSameFaultIsStillSaidOncePerWindow` |

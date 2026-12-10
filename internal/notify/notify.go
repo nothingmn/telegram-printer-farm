@@ -550,13 +550,32 @@ func (n *Notifier) first(held events.Event) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if last, asked := n.attention[held.DeviceID]; asked && now.Sub(last) < AttentionRepeat {
+	key := attentionKey(held)
+
+	if last, asked := n.attention[key]; asked && now.Sub(last) < AttentionRepeat {
 		return false
 	}
 
-	n.attention[held.DeviceID] = now
+	n.attention[key] = now
 
 	return true
+}
+
+// attentionKey names one question rather than one printer.
+//
+// The window used to be keyed on the printer, and a farm that cleared a filament
+// mismatch and then lost its steel sheet inside ten minutes was told about the first
+// and not the second: two different faults, one message. A question the printer has
+// just raised is news whatever it raised a moment ago, and the same question repeated
+// inside the window is not.
+func attentionKey(held events.Event) string {
+	code := ""
+
+	if held.Dialog != nil {
+		code = strings.TrimSpace(held.Dialog.Code)
+	}
+
+	return held.DeviceID + "|" + code
 }
 
 // labels is the buttons to put under a needs-you message: the ones the frame
