@@ -256,7 +256,7 @@ func (b *Board) Repost(chatID int64, device string, build Builder) error {
 // paint is the edit itself, once the screen is built and the message it belongs in is
 // known. It runs on the send queue's goroutine.
 func (b *Board) paint(ctx context.Context, chatID int64, device string, page Page) (telegram.Message, error) {
-	text, drawn := b.composed(chatID, device, page)
+	text, drawn, carried := b.composed(chatID, device, page)
 
 	held, known := b.View(chatID, device)
 
@@ -264,7 +264,7 @@ func (b *Board) paint(ctx context.Context, chatID int64, device string, page Pag
 		// The message already shows these exact bytes. Nothing is sent: an edit here
 		// would be refused as "not modified" at best, and would spend this chat's one
 		// edit a second at worst. The lines it carries are in it, so they are done.
-		b.delivered(chatID, device)
+		b.delivered(chatID, carried)
 
 		return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
 	}
@@ -278,14 +278,14 @@ func (b *Board) paint(ctx context.Context, chatID int64, device string, page Pag
 		})
 		if err == nil {
 			b.remember(chatID, device, edited.MessageID, page, drawn)
-			b.delivered(chatID, device)
+			b.delivered(chatID, carried)
 
 			return edited, nil
 		}
 
 		if telegram.IsNotModified(err) {
 			b.remember(chatID, device, held.MessageID, page, drawn)
-			b.delivered(chatID, device)
+			b.delivered(chatID, carried)
 
 			return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
 		}
@@ -313,7 +313,7 @@ func (b *Board) paint(ctx context.Context, chatID int64, device string, page Pag
 
 	if sent.MessageID != 0 {
 		_ = b.remember(chatID, device, sent.MessageID, page, drawn)
-		b.delivered(chatID, device)
+		b.delivered(chatID, carried)
 	}
 
 	// A printer's message is pinned where it was posted, so the card of a machine
@@ -363,93 +363,144 @@ type liveLine struct {
 	until time.Time
 }
 
-// composed is what one message will say: the lines that are still news, then the
-// screen. It answers the text and the fingerprint of it, so the caller compares the
-// bytes it is about to draw rather than the page it started from.
-func (b *Board) composed(chatID int64, device string, page Page) (text string, drawn string) {
-	text = page.Text
+// composed is what one message will say: the news that belongs above it, then the
+// screen. It answers the text, the fingerprint of it so the caller compares the bytes
+// it is about to draw rather than the page it started from, and the rows this paint
+// took up.
+func (b *Board) composed(chatID int64, device string, page Page) (string, string, []string) {
+	text := page.Text
+
+	var carried []string
 
 	if b.lines != nil {
-		if block := b.linesAbove(chatID, device); block != "" {
+		// The screen has the room the news does not: a message is 4096 characters and a
+		// fleet of ten printers is close to it, so the block is measured against what
+		// the screen left rather than added and sent to be refused.
+		block, ids := b.linesAbove(chatID, devicesShown(device, page), telegram.MaxText-len([]rune(text))-2)
+		carried = ids
+
+		if block != "" {
 			text = block + "\n\n" + text
 		}
 	}
 
-	return text, fingerprint(text, page.Keys)
+	return text, fingerprint(text, page.Keys), carried
+}
+
+// devicesShown is every printer one message draws: the ones a screen listing the farm
+// shows, one a card names, or the printer whose message this is. It is what decides
+// whose news is written above that message.
+func devicesShown(device string, page Page) []string {
+	if len(page.Shows) > 0 {
+		return page.Shows
+	}
+
+	if page.Device != "" {
+		return []string{page.Device}
+	}
+
+	if device != "" {
+		return []string{device}
+	}
+
+	return nil
 }
 
 // linesAbove answers the news one message carries, newest last: what has been written
-// down and not yet drawn, and what this process has already drawn and not yet let go.
+// down and not yet drawn for every printer this message shows, and what this process
+// has already drawn and not yet let go.
 //
-// It is where a row is taken up. The row is dropped the moment the edit carrying it
-// returns — that is the durability half, and it is what keeps a dead process's line from
-// waiting for ever — and the line then lives in this process's memory until the moment
-// the row named. A restart therefore clears a line somebody was still reading, which is
-// the honest cost of a few minutes of news: it is said in the changelog rather than
-// papered over with a second record on disk.
-func (b *Board) linesAbove(chatID int64, device string) string {
-	key := boardKey{chat: chatID, device: device}
+// The memory it reads is keyed by the printer and not by the message, so the console and
+// a card that both show one machine read the same rows and the same memory: that is what
+// stops the two of them disagreeing for the minutes a line lives. A row is dropped the
+// moment the edit carrying it returns — the durability half, and what keeps a dead
+// process's line from waiting for ever — and the line then lives in this process's memory
+// until the row's own moment. A restart therefore clears a line somebody was still
+// reading, which is the honest cost of a few minutes of news: it is said in the changelog
+// rather than papered over with a second record on disk.
+//
+// budget is the characters there are for the block. A line that does not fit is left out
+// and its row is left in place, so a later paint with more room draws it: a screen
+// Telegram refused because it was too long is worse than a line that arrives a minute
+// late.
+func (b *Board) linesAbove(chatID int64, devices []string, budget int) (string, []string) {
+	if len(devices) == 0 || budget <= 0 {
+		return "", nil
+	}
+
 	now := b.now()
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	kept := make([]liveLine, 0, len(b.live[key])+1)
-	known := make(map[string]bool, len(b.live[key])+1)
+	var (
+		block   strings.Builder
+		carried []string
+		drawn   int
+	)
 
-	for _, line := range b.live[key] {
-		if !line.until.IsZero() && !now.Before(line.until) {
-			continue
+	for _, device := range devices {
+		key := boardKey{chat: chatID, device: device}
+
+		kept := make([]liveLine, 0, len(b.live[key])+1)
+		known := make(map[string]bool, len(b.live[key])+1)
+
+		for _, line := range b.live[key] {
+			if !line.until.IsZero() && !now.Before(line.until) {
+				continue
+			}
+
+			kept = append(kept, line)
+			known[line.id] = true
 		}
 
-		kept = append(kept, line)
-		known[line.id] = true
-	}
+		fresh := make([]liveLine, 0, 1)
 
-	for _, row := range b.lines.Pending(chatID, device, now) {
-		if known[row.ID] {
-			continue
+		for _, row := range b.lines.Pending(chatID, device, now) {
+			if known[row.ID] {
+				continue
+			}
+
+			fresh = append(fresh, liveLine{id: row.ID, text: row.Text, until: row.Until})
+			known[row.ID] = true
 		}
 
-		kept = append(kept, liveLine{id: row.ID, text: row.Text, until: row.Until})
-		known[row.ID] = true
+		b.live[key] = append(kept, fresh...)
+
+		for index, line := range b.live[key] {
+			cost := len([]rune(line.text))
+			if drawn > 0 {
+				cost++
+			}
+
+			if drawn+cost > budget {
+				continue
+			}
+
+			if drawn > 0 {
+				block.WriteString("\n")
+			}
+
+			block.WriteString(line.text)
+			drawn += cost
+
+			// Only a row this paint took up from the store is taken away: the ones that
+			// were already in memory have had their row dropped by the paint that drew
+			// them, and one left out for want of room must stay for the next paint.
+			if index >= len(kept) {
+				carried = append(carried, line.id)
+			}
+		}
 	}
 
-	b.live[key] = kept
-
-	if len(kept) == 0 {
-		return ""
-	}
-
-	lines := make([]string, 0, len(kept))
-	for _, line := range kept {
-		lines = append(lines, line.text)
-	}
-
-	return strings.Join(lines, "\n")
+	return block.String(), carried
 }
 
 // delivered takes away the rows a paint carried, after the edit that carried them
 // returned. A failure here is one line: the message shows the line, and the cost of a
 // row that stays is the same line drawn once more.
-func (b *Board) delivered(chatID int64, device string) {
-	if device == "" || b.lines == nil {
-		return
-	}
-
-	held := b.lines.Pending(chatID, device, b.now())
-	if len(held) == 0 {
-		return
-	}
-
-	ids := make([]string, 0, len(held))
-	for _, entry := range held {
-		if entry.ID != "" {
-			ids = append(ids, entry.ID)
-		}
-	}
-
-	if len(ids) == 0 {
+func (b *Board) delivered(chatID int64, ids []string) {
+	if len(ids) == 0 || b.lines == nil {
 		return
 	}
 

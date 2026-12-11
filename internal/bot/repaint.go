@@ -215,9 +215,12 @@ func (r *Repainter) Mark(deviceIDs ...string) {
 // MarkLine says that one printer's message in one chat has news to draw: a print that
 // started, one that ended, a machine asking for a person.
 //
-// It is deliberately narrower than Mark. The line belongs to that chat's message and
-// to no other, so a chat that has muted the printer, or is on errors only, is not
-// woken to redraw a picture that will come out the same.
+// It is deliberately narrower than Mark. The line belongs to that printer and to no
+// other, so a chat that has muted the printer, or is on errors only, is not woken to
+// redraw a picture that will come out the same. The console is woken too when its screen
+// shows that printer, because it carries the same line: the fleet lists every machine and
+// the alerts screen groups them, and a console that stayed silent while the card above it
+// said a print had failed looked like a module writing to a message nobody was reading.
 func (r *Repainter) MarkLine(chatID int64, deviceID string) {
 	if r == nil || deviceID == "" {
 		return
@@ -225,6 +228,13 @@ func (r *Repainter) MarkLine(chatID int64, deviceID string) {
 
 	r.mu.Lock()
 	r.dirty[paintKey{chat: chatID, device: deviceID}]++
+
+	// A console on any other screen is a moment somebody asked for, and shows no
+	// printer, so it carries no line and there is nothing to redraw.
+	if held, known := r.board.View(chatID, ""); known && shows(held, []string{deviceID}) {
+		r.dirty[paintKey{chat: chatID}]++
+	}
+
 	r.mu.Unlock()
 
 	r.poke()

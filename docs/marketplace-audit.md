@@ -312,3 +312,21 @@ edit that did not travel in a send. `python3 manifest-ceilings.py module.yaml` a
 | asking for a card posts it fresh, deleting the one it replaces | Telegram tells a bot nothing when a person clears their history, and an edit to a hidden message succeeds, so the module could not see its card had become invisible | `TestACommandIsAnsweredWhereThePersonIsLooking`, `TestAPrintersMessageIsOnePerPrinter` (reopening posts a fresh card and the replaced one is removed) |
 | a printer that has left the farm is answered in place | there is no printer to post a card for | `TestAPressOnACardWhosePrinterHasGoneDrawsInThatMessage` |
 | every posted printer message is pinned | a card nobody can find is a card nobody has | `TestAPrintersMessageIsPinnedOnceHoweverOftenItMoves`, `TestARefusedPinDoesNotBreakTheCard` |
+
+## 0.3.2 — the chat answers a stray word, and the console carries the news
+
+Both findings came from the operator using it, not from a review: neither is a new permission, route or
+setting, so the manifest and `openapi.json` are untouched apart from the version string.
+
+| what | why | held by |
+|---|---|---|
+| a message that is not a command draws the fleet into the console | he typed a stray word at a module he was not sure was alive and got nothing back, which reads exactly like a process that has fallen over | `TestAPlainMessageRefreshesTheFleet` (proved to bite: with the refresh removed it reports "a plain message left the console on {0 0  0 }"), `TestAPlainMessageFromAStrangerDrawsNothing` |
+| the console carries the lines of every printer its screen shows, from the same memory the card reads | the card carried the news and the console — the message he was actually reading, on the fleet — said nothing, so the two could disagree for the five minutes a line lives | `TestTheConsoleCarriesTheLineWhileItShowsTheFleet` (proved to bite: with the console left unmarked it reports "a start painted 1 messages, want the console and the card"), `TestAFullLifecycleIsOneMessagePerPrinterAndOneConsole` |
+| the lines above a message are measured against the room its screen leaves | a message is 4096 characters and a fleet of ten printers is close to it; a line that does not fit is left out and its row left in place for a later paint | `TestTheConsoleCarriesTheLineWhileItShowsTheFleet` (the row is taken up once, by whichever message draws it) |
+| no message is added to a chat by either fix | the message model the operator chose is one console and one card per printer, and a chat with ordinary conversation in it must not collect a screen per word | `TestAFullLifecycleIsOneMessagePerPrinterAndOneConsole` counts `SendMessage` calls over a whole lifecycle |
+
+### Not covered here
+
+- Both fixes are edits, so nothing about them can be seen by a reviewer reading `sends:` or `egress`:
+  neither adds a host, a field on the wire, or a message that did not already exist.
+- `operate` is unchanged and still the only permission the verbs rest on.

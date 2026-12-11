@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
@@ -558,6 +559,74 @@ func TestACommandIsAnsweredInTheConsole(t *testing.T) {
 	held, known := f.held.chat.Board.View(102, "")
 	if !known || held.MessageID != first {
 		t.Fatalf("the chat's console is not the message it was posted as: view %+v", held)
+	}
+}
+
+// TestAPlainMessageRefreshesTheFleet is the operator's complaint from the phone: he typed
+// a word that was not a command, at a module he was not sure was alive, and got nothing
+// back at all — which reads exactly like a process that has fallen over.
+//
+// Somebody on the list who says anything that is not a command now gets the farm as it
+// stands, drawn into the console the chat already holds. That is one edit of one message,
+// so a group carrying ordinary conversation does not collect a screen per word.
+func TestAPlainMessageRefreshesTheFleet(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.held.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	f.runner.handle(context.Background(), commandUpdate(1, 2, "private", "test"))
+
+	view, known := f.store.Doc().ViewFor(102, "")
+	if !known || view.Screen != store.ScreenFleet {
+		t.Fatalf("a plain message left the console on %+v", view)
+	}
+
+	text, _ := f.held.drawnIn(t, view.MessageID)
+
+	if !strings.Contains(text, "Hermes MK4 — printing") {
+		t.Fatalf("the fleet a plain message drew reads %q", text)
+	}
+
+	if sent := f.held.sendsIn(102); sent != 1 {
+		t.Fatalf("a plain message posted %d messages, want the one console", sent)
+	}
+
+	// The farm moves, and a second word draws that: the same console edited, never a
+	// second message. A word with nothing behind it costs no edit at all, because the
+	// board skips a screen whose bytes have not changed.
+	f.held.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 71, Known: true}
+
+	f.runner.handle(context.Background(), commandUpdate(2, 2, "private", "still there?"))
+
+	if sent := f.held.sendsIn(102); sent != 1 {
+		t.Fatalf("a second plain message posted %d messages in all, want the one console", sent)
+	}
+
+	if edits := f.held.editsTo(view.MessageID); edits != 1 {
+		t.Fatalf("the second plain message had %d edits of the console, want 1", edits)
+	}
+
+	if text, _ := f.held.drawnIn(t, view.MessageID); !strings.Contains(text, "71%") {
+		t.Fatalf("the refreshed console reads %q, and the printer is at 71 percent", text)
+	}
+}
+
+// TestAPlainMessageFromAStrangerDrawsNothing holds the other half: a message that is not
+// a command from somebody off the list is the door and nothing else, so refreshing the
+// fleet never becomes a way into the chat for a stranger.
+func TestAPlainMessageFromAStrangerDrawsNothing(t *testing.T) {
+	f := newFixture(t, []telegram.Update{commandUpdate(1, 9, "private", "test")})
+
+	stop := f.run(t)
+	defer stop()
+
+	waitFor(t, "the stranger to be recorded as waiting", 3*time.Second, func() bool {
+		return len(f.store.Doc().PendingRequests(time.Now().UTC())) == 1
+	})
+
+	if _, known := f.store.Doc().ViewFor(109, ""); known {
+		t.Fatal("a stranger's message drew a console")
 	}
 }
 

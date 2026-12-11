@@ -135,8 +135,11 @@ func TestAFullLifecycleIsOneMessagePerPrinterAndOneConsole(t *testing.T) {
 		Kind: events.JobStarted, DeviceID: "abc", JobID: "job-1", Name: "Hermes MK4", File: "milk-crate",
 	})
 
-	if painted := paint(t, repainter, h.clock); painted != 1 {
-		t.Fatalf("a start painted %d messages, want the card's one", painted)
+	// Two messages and no more: the card, and the console, which is showing the fleet
+	// and so carries the line as well. Both were already posted — this is an edit of
+	// each, which is what keeps the count of what a person sees in the chat at two.
+	if painted := paint(t, repainter, h.clock); painted != 2 {
+		t.Fatalf("a start painted %d messages, want the card and the console", painted)
 	}
 
 	// The machine asks something, and the print finishes.
@@ -356,6 +359,74 @@ func TestTheLineGoesWhenItsWindowPasses(t *testing.T) {
 
 	if rows := h.store.Doc().Outbox; len(rows) != 0 {
 		t.Fatalf("the row of a line that expired is still written down: %+v", rows)
+	}
+}
+
+// TestTheConsoleCarriesTheLineWhileItShowsTheFleet is the disagreement the operator
+// could see from his phone. A print started, the printer's card above carried the line,
+// and the console he was actually reading — the fleet, with every printer on it — said
+// nothing about it, because only one of the two messages carried the news.
+//
+// The console now carries the lines of every printer its screen shows, read from the same
+// memory the card reads, so the two cannot tell him different things for the minutes a
+// line lives.
+func TestTheConsoleCarriesTheLineWhileItShowsTheFleet(t *testing.T) {
+	h := newHarness(t)
+	h.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	notifier, repainter := h.withLines()
+
+	if err := fleet(context.Background(), h.chat); err != nil {
+		t.Fatalf("fleet: %v", err)
+	}
+
+	if err := card(h.chat, Code("abc")); err != nil {
+		t.Fatalf("open the card: %v", err)
+	}
+
+	consoleID := h.messageFor(t, h.chat.ChatID, "")
+	cardID := h.messageFor(t, h.chat.ChatID, "abc")
+
+	notifier.Announce(events.Event{
+		Kind: events.JobStarted, DeviceID: "abc", JobID: "job-1", Name: "Hermes MK4", File: "milk-crate",
+	})
+
+	if painted := paint(t, repainter, h.clock); painted != 2 {
+		t.Fatalf("a start painted %d messages, want the console and the card", painted)
+	}
+
+	consoleText, _ := h.drawnIn(t, consoleID)
+	cardText, _ := h.drawnIn(t, cardID)
+
+	for _, held := range []struct {
+		name string
+		text string
+	}{{"the console", consoleText}, {"the card", cardText}} {
+		if !strings.Contains(held.text, "▶ Hermes MK4 started") {
+			t.Fatalf("%s does not carry the line: %q", held.name, held.text)
+		}
+	}
+
+	// The console is still the fleet: the line is written above the screen, not instead
+	// of it.
+	if !strings.Contains(consoleText, "Hermes MK4 — ") ||
+		!strings.Contains(consoleText, "Garage farm · 1 of 1 printer reporting") {
+		t.Fatalf("the console is no longer the fleet: %q", consoleText)
+	}
+
+	// One line, written down once and taken up once, however many messages carry it.
+	if rows := h.store.Doc().Outbox; len(rows) != 0 {
+		t.Fatalf("the line is still written down after both messages drew it: %+v", rows)
+	}
+
+	// And the card does not lose it for having been the second to paint: the memory is
+	// the printer's, not the message's.
+	h.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 53, Known: true}
+	repainter.Mark("abc")
+	paint(t, repainter, h.clock)
+
+	if text, _ := h.drawnIn(t, cardID); !strings.Contains(text, "▶ Hermes MK4 started") {
+		t.Fatalf("the card lost the line on its next repaint: %q", text)
 	}
 }
 

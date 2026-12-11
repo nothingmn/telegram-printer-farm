@@ -426,7 +426,7 @@ func TestAnUndeliveredNotificationSurvivesAReopen(t *testing.T) {
 	at := time.Date(2026, 12, 2, 15, 15, 46, 0, time.UTC)
 
 	id, err := first.KeepOutbox(store.Outbox{
-		ChatID:    502225909,
+		ChatID:    -1001234,
 		Text:      "✔ Hermes MK4 finished · fence.gcode",
 		Kind:      "job.settled",
 		JobID:     "job-7",
@@ -451,7 +451,7 @@ func TestAnUndeliveredNotificationSurvivesAReopen(t *testing.T) {
 		t.Fatalf("%d rows survived the reopen, want 1", len(held))
 	}
 
-	if held[0].ID != id || held[0].ChatID != 502225909 || held[0].JobID != "job-7" ||
+	if held[0].ID != id || held[0].ChatID != -1001234 || held[0].JobID != "job-7" ||
 		held[0].Kind != "job.settled" || !held[0].CreatedAt.Equal(at) {
 		t.Fatalf("the row reads %+v after the reopen", held[0])
 	}
@@ -509,7 +509,7 @@ func TestAVersionThreeDocumentIsUpgraded(t *testing.T) {
   "views": [{"chat_id": -1001234, "message_id": 987, "screen": "card", "device": "0ddba11c", "edited_at": "2026-12-01T09:00:00Z"}],
   "announced": [{"device_id": "0ddba11c", "job_id": "j-1", "kind": "job.settled", "at": "2026-12-02T15:15:44Z"}],
   "updates": {"next_offset": 501, "last_handled": 500},
-  "outbox": [{"id": "row-1", "chat_id": 502225909, "text": "\u2714 Hermes MK4 finished", "kind": "job.settled", "job_id": "job-7", "created_at": "2026-12-02T15:15:46Z"}],
+  "outbox": [{"id": "row-1", "chat_id": -1001234, "text": "\u2714 Hermes MK4 finished", "kind": "job.settled", "job_id": "job-7", "created_at": "2026-12-02T15:15:46Z"}],
   "cursor": "cursor-7"
 }`)
 
@@ -574,7 +574,7 @@ func TestAVersionFourDocumentIsUpgraded(t *testing.T) {
   "mutes": [{"chat_id": -1001234, "device_id": "0ddba11c"}],
   "memory": [{"device_id": "0ddba11c", "file": "fence.gcode", "progress": 62}],
   "announced": [{"device_id": "0ddba11c", "job_id": "j-1", "kind": "job.settled"}],
-  "outbox": [{"id": "row-1", "chat_id": 502225909, "text": "\u2714 Hermes MK4 finished", "kind": "job.settled", "job_id": "job-7", "created_at": "2026-12-02T15:15:46Z"}],
+  "outbox": [{"id": "row-1", "chat_id": -1001234, "text": "\u2714 Hermes MK4 finished", "kind": "job.settled", "job_id": "job-7", "created_at": "2026-12-02T15:15:46Z"}],
   "updates": {"next_offset": 501, "last_handled": 500},
   "cursor": "cursor-7"
 }`)

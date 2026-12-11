@@ -37,6 +37,13 @@ type Page struct {
 	Device string
 	// Person is the person a person screen is about.
 	Person int64
+	// Shows is every printer this screen draws, for the two screens that draw the
+	// whole farm: the fleet lists each of them and the alerts screen groups them. A
+	// screen about one printer names it in Device instead, and a screen about none
+	// shows nothing. It is what decides whose news a message carries: a message
+	// carries the lines of every printer it shows, so the console and a card can
+	// never disagree about what happened to the machine they both display.
+	Shows []string
 }
 
 // Builder builds one screen, and runs on the send queue's goroutine, so it may
@@ -163,7 +170,20 @@ func FleetPage(farmName string, snapshots []printer.Snapshot, at time.Time, reca
 		Screen: store.ScreenFleet,
 		Text:   trim(text),
 		Keys:   fleetKeys(snapshots),
+		Shows:  deviceIDs(snapshots),
 	}
+}
+
+// deviceIDs is the printers one screen draws, in the order it draws them: the key the
+// news above that message is read under.
+func deviceIDs(snapshots []printer.Snapshot) []string {
+	ids := make([]string, 0, len(snapshots))
+
+	for _, snapshot := range snapshots {
+		ids = append(ids, snapshot.ID)
+	}
+
+	return ids
 }
 
 // fleetLine is one printer's line: its name, the state word the machine published,
@@ -873,6 +893,7 @@ func AlertsPage(farmName string, snapshots []printer.Snapshot, volume string, mu
 		Screen: store.ScreenAlerts,
 		Text:   trim(strings.Join(lines, "\n")),
 		Keys:   keyboard(rows...),
+		Shows:  deviceIDs(snapshots),
 	}
 }
 

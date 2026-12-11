@@ -23,10 +23,14 @@ Connect: `api.telegram.org:443`, outbound, no webhook, no listening port.
   how long is left, what is loaded). `[Stop it]` carries a nonce that dies in sixty seconds and is only
   good for the print it was drawn against.
 - **A line when something happens** — a print starting, a print ending (finished, failed, cancelled,
-  or *I don't know how it ended*), and a printer that needs a person. It is a line held above that
-  printer's card for five minutes and then dropped, never a message of its own. **Telegram does not
-  notify for an edit, so a phone does not buzz for any of it** — see *What it deliberately does not
-  do*. Never progress, never a printer that merely went quiet as an alert.
+  or *I don't know how it ended*), and a printer that needs a person. It is a line held above the
+  message that shows that printer for five minutes and then dropped, never a message of its own: above
+  the printer's card, and above the console too while that is showing the fleet or the alerts.
+  **Telegram does not notify for an edit, so a phone does not buzz for any of it** — see *What it
+  deliberately does not do*. Never progress, never a printer that merely went quiet as an alert.
+- **Any other message gets the fleet.** Type a word that is not a command and the console redraws the
+  farm where it stands, rather than the chat staying silent; a word with nothing changed behind it
+  costs no edit at all.
 - **`/jobs`** — the last ten prints that ended. **`/alerts`** — everything, errors only, or off, per
   chat. **`/people`** — who is waiting to be let in and who is in (admins only). **`/help`** — what the
   bot is and why a button is missing.
@@ -139,7 +143,7 @@ docker cp dist prusa_connect:/config/releases/telegram-printer-farm
 docker cp /tmp/farm-settings.json prusa_connect:/config/releases/telegram-printer-farm/
 docker exec -u 10001 prusa_connect sh -c 'cd /config/releases/telegram-printer-farm && sha256sum -c checksums.txt'
 docker exec prusa_connect /prusa_connect module add \
-  github.com/nothingmn/telegram-printer-farm@0.3.1 \
+  github.com/nothingmn/telegram-printer-farm@0.3.2 \
   -from /config/releases/telegram-printer-farm \
   -settings /config/releases/telegram-printer-farm/farm-settings.json \
   -approve

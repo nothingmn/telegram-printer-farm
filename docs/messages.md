@@ -37,6 +37,10 @@ message without any handler knowing about the others.
 
 - **A command or a press** paints what it was asked for, once. This is the old path and it is
   unchanged except that it now targets a message instead of replacing the chat's only one.
+- **A message that is not a command** refreshes the fleet in the console. Somebody on the list who
+  types a stray word is asking whether anything is alive, and silence is the one answer that reads as
+  a broken module; a word with nothing behind it costs no edit, because the board skips a screen whose
+  bytes have not changed.
 - **The repainter** keeps the messages that show a reading current. It is marked from two lanes: the
   platform's durable event about a printer, and a scan every ten seconds that compares each
   printer's reading with the one its messages last drew. It paints at most one message every five
@@ -47,12 +51,19 @@ message without any handler knowing about the others.
   for and is left alone until the next command. That is what keeps a printer's change off a help
   screen, and it is why the console does not flicker while a farm prints.
 
-## The line above a card
+## The line above a message
 
 A notification is not a message any more. `internal/notify` decides what is news, writes a row in
-the store's `outbox` and asks for one printer's message to be repainted; `internal/bot` draws the
-rows that are still inside their window above that printer's card, drops them from the store after
-the edit returns, and keeps the text in memory until the row's own `until` moment passes.
+the store's `outbox` and asks for the messages that show that printer to be repainted; `internal/bot`
+draws the rows that are still inside their window above them, drops them from the store after the
+edit returns, and keeps the text in memory until the row's own `until` moment passes.
+
+**Every message that shows a printer carries that printer's lines**, so a chat never holds two cards
+that disagree. The printer's own message carries them; the console carries them while it is showing
+something that names a printer — the fleet, which lists every one of them, or the alerts screen, which
+groups them. The memory they are read from is keyed by the chat and the **printer**, not by the
+message, so whichever of the two paints first, the second still finds the line, and one row is taken
+up once however many messages show it. A screen that names no printer carries nothing.
 
 The consequences worth knowing:
 
@@ -60,7 +71,10 @@ The consequences worth knowing:
   paint that carries it removes it.
 - A line that this process has already drawn is memory, so a restart clears it. That is deliberate
   and cheap; the alternative is a second record on disk for five minutes of news.
-- **An edit does not notify.** Telegram buzzes for a message, not for an edit, so a chat on 0.3.0 is
+- A message is 4096 characters and a fleet of ten printers is close to it, so the lines are measured
+  against the room a screen leaves. A line that does not fit is left out and its row left in place
+  for a paint with more room, rather than a screen Telegram refuses.
+- **An edit does not notify.** Telegram buzzes for a message, not for an edit, so a chat on 0.3.x is
   silent about prints. That is the operator's decision, not an oversight; it is in the changelog.
 
 ## The pin

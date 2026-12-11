@@ -7,6 +7,20 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.2 - 2026-12-11
+
+### Fixed
+
+- A message in the chat that is not a command is answered with the fleet. Somebody on the list who
+  types a stray word now has the farm drawn into the console instead of hearing nothing at all, which
+  read as a module that had stopped. It is an edit of the console, not a new message, and a word with
+  nothing changed behind it costs no edit.
+- The console carries the line about a printer while it is showing one. While the console sits on the
+  fleet or the alerts screen, a print that starts, a print that ends or a machine needing a person is
+  written above it as well as above that printer's card, from the same memory: before this the two
+  messages could disagree for the five minutes a line lives, and the message being read was the one
+  that said nothing.
+
 ## 0.3.1 - 2026-12-11
 
 ### Fixed

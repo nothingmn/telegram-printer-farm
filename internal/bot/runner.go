@@ -313,7 +313,13 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 		// and the admins hear about it.
 		if !r.auth.Allowed(user.ID) {
 			r.askToJoin(message, user)
+
+			return
 		}
+
+		// Somebody on the list who said something that is not a command gets the fleet
+		// drawn in the console.
+		r.refreshFleet(message, user)
 
 		return
 	}
@@ -354,6 +360,35 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 			r.logf("the refusal to chat %d was not queued: %v", message.Chat.ID, sayErr)
 		}
 	}
+}
+
+// refreshFleet answers a message that is not a command by drawing the fleet in the
+// chat's console.
+//
+// Silence here read as a broken bot. The operator typed a stray word at a module he was
+// not sure was alive and got nothing at all back, which is indistinguishable from a
+// process that has fallen over — so the answer is the farm as it stands, drawn into the
+// one console message the chat already holds. It is an edit of that message rather than a
+// new message, so a group carrying ordinary conversation does not collect a screen per
+// word, and whoever typed it sees the state of every printer without knowing a command.
+func (r *Runner) refreshFleet(message *telegram.Message, user telegram.User) {
+	if r.farm == nil || r.board == nil {
+		return
+	}
+
+	person, _ := r.auth.Person(user.ID)
+
+	chat := r.chatOf(message.Chat.ID, message.MessageID, user, nil)
+	chat.Person = person
+
+	if err := fleet(context.Background(), chat); err != nil {
+		r.logf("a message in chat %d that was not a command drew no fleet: %v", message.Chat.ID, err)
+
+		return
+	}
+
+	r.logf("chat %d said something that was not a command, and the fleet was refreshed there",
+		message.Chat.ID)
 }
 
 // askToJoin runs the door for a message from somebody the allowlist does not hold.
