@@ -1,6 +1,7 @@
 package notify_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -471,8 +472,12 @@ func TestAPrinterGoingAwayIsAMessageInAPrivateChat(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, text string) error {
+		Say: func(_ int64, text string, delivered func() error) error {
 			said = append(said, text)
+
+			if delivered != nil {
+				return delivered()
+			}
 
 			return nil
 		},
@@ -502,8 +507,12 @@ func TestAPrinterGoingAwayIsALineInAGroup(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{-100} },
 		Private: func(int64) bool { return false },
-		Say: func(_ int64, text string) error {
+		Say: func(_ int64, text string, delivered func() error) error {
 			said = append(said, text)
+
+			if delivered != nil {
+				return delivered()
+			}
 
 			return nil
 		},
@@ -530,8 +539,12 @@ func TestAPrinterComingBackIsAMessageInAPrivateChat(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, text string) error {
+		Say: func(_ int64, text string, delivered func() error) error {
 			said = append(said, text)
+
+			if delivered != nil {
+				return delivered()
+			}
 
 			return nil
 		},
@@ -555,8 +568,12 @@ func TestAFinishedPrintIsAMessageInAPrivateChat(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, text string) error {
+		Say: func(_ int64, text string, delivered func() error) error {
 			said = append(said, text)
+
+			if delivered != nil {
+				return delivered()
+			}
 
 			return nil
 		},
@@ -585,8 +602,12 @@ func TestAFinishedPrintIsALineInAGroup(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{-100} },
 		Private: func(int64) bool { return false },
-		Say: func(_ int64, text string) error {
+		Say: func(_ int64, text string, delivered func() error) error {
 			said = append(said, text)
+
+			if delivered != nil {
+				return delivered()
+			}
 
 			return nil
 		},
@@ -601,5 +622,32 @@ func TestAFinishedPrintIsALineInAGroup(t *testing.T) {
 	rows := held.messages()
 	if len(rows) != 1 || !strings.Contains(rows[0].text, "finished") {
 		t.Fatalf("the group's line reads %+v", rows)
+	}
+}
+
+// TestAMessageKeepsItsRowUntilTelegramTakesIt is the durability a line already had, now owed to a
+// message: the row goes when Telegram accepted the message, not when this process handed it to the
+// send queue. A process killed in between replays it at the next start.
+func TestAMessageKeepsItsRowUntilTelegramTakesIt(t *testing.T) {
+	held := &poster{}
+
+	notified := notifier(held, notify.Options{
+		Chats:   func() []int64 { return []int64{42} },
+		Private: func(int64) bool { return true },
+		Say: func(_ int64, _ string, _ func() error) error {
+			// The send queue took it and Telegram never answered.
+			return errors.New("429: too many requests")
+		},
+	})
+
+	notified.Announce(finished("fence.gcode"))
+
+	rows := held.rows().Waiting()
+	if len(rows) != 1 {
+		t.Fatalf("%d rows are left for a message that never arrived, want 1", len(rows))
+	}
+
+	if rows[0].Text == "" || rows[0].ChatID != 42 {
+		t.Fatalf("the row kept is %+v", rows[0])
 	}
 }

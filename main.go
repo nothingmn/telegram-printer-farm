@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.4.0")
+	release = extension.Version("0.4.1")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -495,9 +495,20 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 				// read as one person rather than as a group.
 				return kind == "" || kind == "private"
 			},
-			Say: func(chatID int64, text string) error {
+			Say: func(chatID int64, text string, delivered func() error) error {
 				return next.queue.Enqueue(chatID, func(ctx context.Context) (telegram.Message, error) {
-					return next.client.SendMessage(ctx, telegram.SendMessageParams{ChatID: chatID, Text: text})
+					sent, err := next.client.SendMessage(ctx, telegram.SendMessageParams{ChatID: chatID, Text: text})
+					if err != nil {
+						return sent, err
+					}
+
+					// The row that promised this message goes only now, which is what makes a
+					// message as durable as a line: a process killed before this replays it.
+					if delivered != nil {
+						_ = delivered()
+					}
+
+					return sent, nil
 				})
 			},
 			Logf: logf,

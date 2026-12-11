@@ -212,9 +212,13 @@ type Options struct {
 	// keeps every chat on the line, which is what this did before.
 	Private func(chatID int64) bool
 
-	// Say posts one message into a chat. Nil leaves every chat on the line, which is
-	// what a test that never sets it expects.
-	Say func(chatID int64, text string) error
+	// Say posts one message into a chat and calls delivered once Telegram has taken it.
+	//
+	// delivered is where the outbox row is dropped, and it is the same bargain a line makes: the
+	// row goes when the far end accepted the message, not when this process handed it to the
+	// queue. A process killed in between replays the message at the next start. Nil leaves every
+	// chat on the line, which is what a test that never sets it expects.
+	Say func(chatID int64, text string, delivered func() error) error
 }
 
 // Notifier turns events into lines, and decides which chats and printers get them.
@@ -537,7 +541,7 @@ func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 // losing it. A 429 or a timeout leaves the row where it is, and the replay sends it — one message,
 // late, which is the cheaper failure than one message that never arrived.
 func (n *Notifier) tell(chatID int64, deviceID, text, id string) {
-	if err := n.options.Say(chatID, text); err != nil {
+	if err := n.options.Say(chatID, text, n.delivered(id, chatID)); err != nil {
 		n.mu.Lock()
 		n.failed++
 		n.mu.Unlock()
@@ -551,13 +555,27 @@ func (n *Notifier) tell(chatID int64, deviceID, text, id string) {
 	n.sent++
 	n.mu.Unlock()
 
-	if id != "" && n.outbox != nil {
-		if err := n.outbox.Done(id); err != nil {
-			n.options.Logf("the message to chat %d was delivered and its row could not be removed: %v", chatID, err)
-		}
+	n.options.Logf("queued for chat %d: %s", chatID, clipText(text, 80))
+}
+
+// delivered is what the sender calls once Telegram has taken a message: it drops the row that
+// promised it. Nil when there is no row, which is the shape of a module with nowhere to keep one.
+func (n *Notifier) delivered(id string, chatID int64) func() error {
+	if id == "" || n.outbox == nil {
+		return nil
 	}
 
-	n.options.Logf("sent to chat %d: %s", chatID, clipText(text, 80))
+	return func() error {
+		if err := n.outbox.Done(id); err != nil {
+			n.options.Logf("the message to chat %d was delivered and its row could not be removed: %v", chatID, err)
+
+			return err
+		}
+
+		n.options.Logf("delivered to chat %d: %s", chatID, id)
+
+		return nil
+	}
 }
 
 // warnOutbox says once that a line could not be written down, and the notice goes
@@ -634,14 +652,10 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 		// Sending the message here and dropping its row on success is the same bargain the first
 		// attempt made, one process later.
 		if n.options.Say != nil && n.options.Private != nil && n.options.Private(held.ChatID) {
-			if err := n.options.Say(held.ChatID, held.Text); err != nil {
+			if err := n.options.Say(held.ChatID, held.Text, n.delivered(held.ID, held.ChatID)); err != nil {
 				n.options.Logf("a message for chat %d could not be sent again: %v", held.ChatID, err)
 
 				continue
-			}
-
-			if err := n.outbox.Done(held.ID); err != nil {
-				n.options.Logf("a replayed message for chat %d could not be dropped: %v", held.ChatID, err)
 			}
 
 			replayed++

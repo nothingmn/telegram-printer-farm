@@ -7,6 +7,15 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.1 - 2026-12-11
+
+### Fixed
+
+- A message's record is kept until Telegram has taken the message, not until it was handed to the
+  send queue. In 0.4.0 the row that promised a message was removed a moment early, so a process
+  killed between the queue and the send lost it silently. The row now goes on delivery, as a line's
+  always has, and a message that fails to send is replayed at the next start.
+
 ## 0.4.0 - 2026-12-11
 
 ### Changed
