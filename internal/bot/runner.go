@@ -402,22 +402,15 @@ func (r *Runner) refreshFleet(message *telegram.Message, user telegram.User) {
 	chat := r.chatOf(message.Chat.ID, message.MessageID, user, nil)
 	chat.Person = person
 
+	// One answer. In a one-to-one chat the fleet is posted as a fresh console, which is a message
+	// the person can see; editing the old console as well answered nothing and left a duplicate
+	// of the same farm a moment later.
+	chat.Fresh = message.Chat.Type == "private"
+
 	if err := fleet(context.Background(), chat); err != nil {
 		r.logf("a message in chat %d that was not a command drew no fleet: %v", message.Chat.ID, err)
 
 		return
-	}
-
-	// A private chat is a person talking to this bot, and a word that is not a command
-	// is them asking whether it is there. An edit of the console does not answer that:
-	// Telegram tells nobody when a message they already hold changes, and the fleet it
-	// redraws is usually the fleet that was already on screen — so the operator typed
-	// "hi" at a live module and read silence. A group keeps the edit alone, because a
-	// group carrying ordinary conversation must not collect a message per word.
-	if message.Chat.Type == "private" {
-		if err := chat.Say(fleetAnswer(chat)); err != nil {
-			r.logf("the answer to chat %d was not queued: %v", message.Chat.ID, err)
-		}
 	}
 
 	r.logf("chat %d said something that was not a command, and the fleet was refreshed there",

@@ -225,15 +225,11 @@ func (b *Board) Repost(chatID int64, device string, build Builder) error {
 			return b.paint(ctx, chatID, target, page)
 		}
 
+		// The replacement is posted first and the one it replaces removed after it, so a send
+		// that fails leaves the old card in place rather than a chat with none. The view is
+		// forgotten first, which is what makes paint post instead of edit; it records the new
+		// id itself.
 		held, known := b.View(chatID, target)
-		if known && held.MessageID != 0 {
-			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
-				// A message the person already cleared is not a failure: the point of
-				// this path is that the new one is posted regardless.
-				b.logf("the message chat %d held for printer %q could not be removed, and the card is posted anyway: %v",
-					chatID, target, err)
-			}
-		}
 
 		if b.store != nil {
 			if err := b.store.Update(func(doc *store.Document) error {
@@ -249,7 +245,20 @@ func (b *Board) Repost(chatID int64, device string, build Builder) error {
 		delete(b.shown, boardKey{chat: chatID, device: target})
 		b.mu.Unlock()
 
-		return b.paint(ctx, chatID, target, page)
+		posted, err := b.paint(ctx, chatID, target, page)
+		if err != nil {
+			return posted, err
+		}
+
+		if known && held.MessageID != 0 {
+			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
+				// A message the person already cleared is not a failure: the new one is posted.
+				b.logf("the message chat %d held for printer %q could not be removed: %v",
+					chatID, target, err)
+			}
+		}
+
+		return posted, nil
 	})
 }
 
@@ -266,7 +275,10 @@ func (b *Board) Repost(chatID int64, device string, build Builder) error {
 // A screen that names a printer is still an edit of that printer's message: those are
 // pinned, they are what a person watches, and they do not move.
 func (b *Board) RepostConsole(chatID int64, build Builder) error {
-	return b.queue.EnqueueCoalesced(chatID, coalesceKey(""), func(ctx context.Context) (telegram.Message, error) {
+	// A key of its own. A repaint of the console waits under the console's key and would replace
+	// a pending answer with an edit of the message that answer exists to replace, which is the
+	// failure the fresh console was built to end.
+	return b.queue.EnqueueCoalesced(chatID, coalesceKey("")+":fresh", func(ctx context.Context) (telegram.Message, error) {
 		page, err := build(ctx)
 		if err != nil {
 			if errors.Is(err, ErrNoPaint) {
@@ -282,13 +294,9 @@ func (b *Board) RepostConsole(chatID int64, build Builder) error {
 			return b.paint(ctx, chatID, page.Device, page)
 		}
 
-		if held, known := b.View(chatID, ""); known && held.MessageID != 0 {
-			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
-				// A console the person already cleared is not a failure: the point of
-				// this path is that the new answer is posted regardless.
-				b.logf("the console chat %d held could not be removed, and the answer is posted anyway: %v", chatID, err)
-			}
-		}
+		// Posted before the one it replaces is removed, so a failed send leaves the last answer
+		// in the chat instead of a chat with none.
+		held, known := b.View(chatID, "")
 
 		if b.store != nil {
 			if err := b.store.Update(func(doc *store.Document) error {
@@ -304,7 +312,19 @@ func (b *Board) RepostConsole(chatID int64, build Builder) error {
 		delete(b.shown, boardKey{chat: chatID, device: ""})
 		b.mu.Unlock()
 
-		return b.paint(ctx, chatID, "", page)
+		posted, err := b.paint(ctx, chatID, "", page)
+		if err != nil {
+			return posted, err
+		}
+
+		if known && held.MessageID != 0 {
+			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
+				// A console the person already cleared is not a failure: the new answer is posted.
+				b.logf("the console chat %d held could not be removed: %v", chatID, err)
+			}
+		}
+
+		return posted, nil
 	})
 }
 

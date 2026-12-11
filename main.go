@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.4.1")
+	release = extension.Version("0.4.2")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -481,13 +481,23 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 
 				return snapshot.Dialogue.Buttons
 			},
-			Outbox:   outboxOf(next.store),
-			SpeaksIn: func(chatID int64) bool { return next.store.Doc().SpeaksIn(chatID) },
+			Outbox: outboxOf(next.store),
+			SpeaksIn: func(chatID int64) bool {
+				if next.store == nil {
+					return false
+				}
+
+				return next.store.Doc().SpeaksIn(chatID)
+			},
 			// A printer dropping off or coming back is news a person notices only if it
 			// arrives as a message: Telegram announces a message and says nothing when a
 			// message changes. In a group it stays a line on the board, because a message
 			// per printer per wobble is a chat nobody can follow.
 			Private: func(chatID int64) bool {
+				if next.store == nil {
+					return false
+				}
+
 				kind := next.store.Doc().ChatKind(chatID)
 
 				// A chat bound before this release recorded no kind. The only rows like that
@@ -756,8 +766,8 @@ func (a *app) quietDue(deviceID string, at time.Time) bool {
 	return !known || at.Sub(told) >= quietWindow
 }
 
-// backDue reports whether a printer answering again may be told to the chats. It is true
-// only when the absence behind it was mentioned and has not been closed.
+// backDue reports whether a printer answering again may be told to the chats: once per
+// printer per quietWindow, whether or not its departure was mentioned.
 func (a *app) backDue(deviceID string, at time.Time) bool {
 	if a.store != nil {
 		return a.store.Doc().BackDue(deviceID, at, quietWindow)

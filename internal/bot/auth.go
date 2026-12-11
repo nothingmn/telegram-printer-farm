@@ -106,6 +106,10 @@ func (a *Authorizer) BindChat(chatID int64, title, kind string) (bool, error) {
 
 	err := a.store.Update(func(doc *store.Document) error {
 		if doc.ChatAllowed(chatID) {
+			// A chat bound by a release that did not record its kind learns one here, because
+			// whether a chat is one person or a group decides whether news is a message or a line.
+			doc.SetChatKind(chatID, kind)
+
 			return nil
 		}
 

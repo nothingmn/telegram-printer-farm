@@ -562,13 +562,12 @@ func TestACommandIsAnsweredInTheConsole(t *testing.T) {
 	}
 }
 
-// TestAPlainMessageIsAnsweredWhereThePersonIsLooking is the operator's complaint from the
-// phone, twice: he typed a word at a module he was not sure was alive and read silence.
+// TestAPlainMessageIsAnsweredWhereThePersonIsLooking is the operator's complaint from the phone: he
+// typed a word at a module he was not sure was alive and read silence.
 //
-// The console is still refreshed — it is the screen every other message defers to — but a
-// private chat also gets the farm as a message of its own. An edit is not an answer: a
-// message the person already holds is not announced when it changes, and the fleet it
-// redraws is usually the fleet already on screen.
+// A word that is not a command is answered with the farm as a message in a one-to-one chat, which means
+// a fresh console: one message at the bottom, and the answer it replaces removed. It used to be an edit
+// of the console plus a copy of the same farm as a message, which answered nothing and said it twice.
 func TestAPlainMessageIsAnsweredWhereThePersonIsLooking(t *testing.T) {
 	f := newFixture(t)
 	f.auth.Seed(2)
@@ -577,36 +576,45 @@ func TestAPlainMessageIsAnsweredWhereThePersonIsLooking(t *testing.T) {
 
 	f.runner.handle(context.Background(), commandUpdate(1, 2, "private", "test"))
 
-	view, known := f.store.Doc().ViewFor(102, "")
-	if !known || view.Screen != store.ScreenFleet {
-		t.Fatalf("a plain message left the console on %+v", view)
+	first, known := f.store.Doc().ViewFor(102, "")
+	if !known || first.Screen != store.ScreenFleet {
+		t.Fatalf("a plain message left the console on %+v", first)
 	}
 
-	if sent := f.held.sendsIn(102); sent != 2 {
-		t.Fatalf("a plain message posted %d messages, want the console and one answer", sent)
+	if sent := f.held.sendsIn(102); sent != 1 {
+		t.Fatalf("a plain message posted %d messages, want one answer", sent)
 	}
 
-	if answer := f.held.lastSentIn(t, 102); !strings.Contains(answer, "Hermes MK4 — printing") {
-		t.Fatalf("the answer to a plain message reads %q", answer)
+	if text, _ := f.held.drawnIn(t, first.MessageID); !strings.Contains(text, "Hermes MK4 — printing") {
+		t.Fatalf("the answer to a plain message reads %q", text)
 	}
 
-	// The farm moves, and a second word draws that: the same console edited, and one more
-	// answer. A word with nothing behind it costs the console no edit at all, because the
-	// board skips a screen whose bytes have not changed.
+	// The farm moves and a second word draws it again, in a new message, with the old answer removed:
+	// the chat holds one answer, at the bottom, whatever it has been asked before.
 	f.held.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 71, Known: true}
 
 	f.runner.handle(context.Background(), commandUpdate(2, 2, "private", "still there?"))
 
-	if edits := f.held.editsTo(view.MessageID); edits != 1 {
-		t.Fatalf("the second plain message had %d edits of the console, want 1", edits)
+	second, _ := f.store.Doc().ViewFor(102, "")
+
+	if second.MessageID == first.MessageID {
+		t.Fatalf("the second answer was drawn in message %d, above the message the person sent", first.MessageID)
 	}
 
-	if text, _ := f.held.drawnIn(t, view.MessageID); !strings.Contains(text, "71%") {
-		t.Fatalf("the refreshed console reads %q, and the printer is at 71 percent", text)
+	removed := false
+
+	for _, id := range f.held.sender.deleted {
+		if id == first.MessageID {
+			removed = true
+		}
 	}
 
-	if answer := f.held.lastSentIn(t, 102); !strings.Contains(answer, "71%") {
-		t.Fatalf("the second answer reads %q, and the printer is at 71 percent", answer)
+	if !removed {
+		t.Fatalf("the answer the second word replaced was left behind: deleted %v", f.held.sender.deleted)
+	}
+
+	if text, _ := f.held.drawnIn(t, second.MessageID); !strings.Contains(text, "71%") {
+		t.Fatalf("the second answer reads %q, and the printer is at 71 percent", text)
 	}
 }
 

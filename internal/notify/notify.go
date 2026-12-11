@@ -1,17 +1,19 @@
 // Package notify decides which durable events are news, and what they say.
 //
-// # A line inside a printer's message, never a message of its own
+// # Where the news lands depends on the chat
 //
-// The chat holds one console and one message per printer, and every one of them is
-// edited rather than posted (see internal/bot). So a notification is not a message:
-// it is a line held above that printer's card for a few minutes and then dropped. An
-// event about a printer is news for the printer's message and nowhere else, and the
-// cost of the operator's decision is stated plainly — Telegram buzzes for a message,
-// not for an edit, so a line appearing above a card does not ring a phone.
+// A one-to-one chat is a conversation: the news is a message of its own, so the phone
+// announces it and the chat keeps a record. A group is a board: the news is a line held
+// above that printer's card for a few minutes and then dropped, because a message per
+// printer per event would bury the conversation the group exists for.
 //
-// The line is written down in the module's own store before anything is asked to
-// redraw, so a process that dies between writing and painting leaves the line for the
-// next paint, and the row goes only when the edit that carried it returned.
+// Telegram's rule decides the split — it buzzes for a message and says nothing when a
+// message is edited, so an edit answers only somebody who happens to be looking at that
+// message. `docs/messages.md` is the model; this package applies it.
+//
+// Either way the news is written down in the module's own store before anything is sent,
+// and the row goes when the far end accepted it: a message when Telegram took it, a line
+// when the edit that carried it returned.
 //
 // # What is announced, and what is not
 //
@@ -378,9 +380,9 @@ func (n *Notifier) WentQuiet(deviceID, name string, silent time.Duration) {
 	}
 }
 
-// ReportingAgain is the line a printer answering again earns, and it exists only to close
-// the absence that was announced. A printer that never said it was away does not get a
-// line saying it is back: there would be nothing for a person to match it to.
+// ReportingAgain is what a printer answering again earns. It is said whether or not the
+// departure was: a machine already away when the module started has no departure line to
+// close, and the person who power-cycled it still wants to be told it came back.
 func (n *Notifier) ReportingAgain(deviceID, name string) {
 	if strings.TrimSpace(deviceID) == "" {
 		return
@@ -426,7 +428,7 @@ func (n *Notifier) CatchUp(from, to time.Time, jobs []deviceapi.Job) {
 			continue
 		}
 
-		n.post(chat, "", text, string(KindCatchUp), "")
+		n.notice(chat, text, string(KindCatchUp))
 	}
 }
 
@@ -484,7 +486,38 @@ func (n *Notifier) warnNoChat() {
 // directory still has to work — so the failure is one line in the log and the notice
 // goes ahead, which draws the card without the news.
 func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
+	n.deliver(chatID, deviceID, text, kind, jobID, n.speaksPrivately(chatID))
+}
+
+// notice says one thing about the farm rather than about a printer, and always as a message.
+//
+// There is no card to draw it above: the catch-up line names no printer, so a row keyed to no
+// printer is drawn by nothing, and asking for a repaint of it was asking a message that does not
+// show that printer to carry a line about no printer at all. It is a message in every chat, and
+// it is rare by construction — one per resynchronisation.
+func (n *Notifier) notice(chatID int64, text, kind string) {
+	n.deliver(chatID, "", text, kind, "", true)
+}
+
+// speaksPrivately reports whether this chat is one person talking to the bot, which is the chat
+// that gets news as a message.
+func (n *Notifier) speaksPrivately(chatID int64) bool {
+	return n.options.Say != nil && n.options.Private != nil && n.options.Private(chatID)
+}
+
+// deliver writes one piece of news down and then either sends it as a message or asks for the
+// message that will carry it as a line.
+//
+// A row for a line expires in five minutes, because a line drawn after that is news about a
+// moment that has passed. A row for a message does not expire on that clock: nothing draws it, so
+// it waits out the replay window and is re-sent at the next start if the send never landed.
+func (n *Notifier) deliver(chatID int64, deviceID, text, kind, jobID string, asMessage bool) {
 	now := n.options.Now().UTC()
+
+	until := now.Add(LineFor)
+	if asMessage {
+		until = time.Time{}
+	}
 
 	id := ""
 
@@ -496,7 +529,7 @@ func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 			Kind:      kind,
 			JobID:     jobID,
 			CreatedAt: now,
-			Until:     now.Add(LineFor),
+			Until:     until,
 		})
 		if err != nil {
 			n.warnOutbox(err)
@@ -509,8 +542,8 @@ func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 	// the person can scroll back to it on Saturday. A group is a board read in place, so the news
 	// is a line inside the message that shows the printer — a message per printer per event would
 	// bury the conversation the group exists for.
-	if n.options.Say != nil && n.options.Private != nil && n.options.Private(chatID) {
-		n.tell(chatID, deviceID, text, id)
+	if asMessage && n.options.Say != nil {
+		n.tell(chatID, deviceID, text, id, kind)
 
 		return
 	}
@@ -540,7 +573,13 @@ func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 // a line has: a process killed between the two replays the message at the next start rather than
 // losing it. A 429 or a timeout leaves the row where it is, and the replay sends it — one message,
 // late, which is the cheaper failure than one message that never arrived.
-func (n *Notifier) tell(chatID int64, deviceID, text, id string) {
+func (n *Notifier) tell(chatID int64, deviceID, text, id, kind string) {
+	// A message carries no keys, so a sentence that names the machine's buttons must say where
+	// they are. The card is a message of its own and it is pinned, which is where a person answers.
+	if kind == string(events.IssuesChanged) {
+		text += "\n\nThe card for this printer has the buttons."
+	}
+
 	if err := n.options.Say(chatID, text, n.delivered(id, chatID)); err != nil {
 		n.mu.Lock()
 		n.failed++
@@ -648,10 +687,10 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 			continue
 		}
 
-		// A row is replayed as whatever it was: a message in a one-to-one chat, a line in a group.
-		// Sending the message here and dropping its row on success is the same bargain the first
-		// attempt made, one process later.
-		if n.options.Say != nil && n.options.Private != nil && n.options.Private(held.ChatID) {
+		// A row is replayed as whatever it was: a message in a one-to-one chat, a notice about the
+		// farm in any chat, a line in a group. Sending the message here and dropping its row on
+		// success is the same bargain the first attempt made, one process later.
+		if held.DeviceID == "" || n.speaksPrivately(held.ChatID) {
 			if err := n.options.Say(held.ChatID, held.Text, n.delivered(held.ID, held.ChatID)); err != nil {
 				n.options.Logf("a message for chat %d could not be sent again: %v", held.ChatID, err)
 
@@ -1033,10 +1072,6 @@ func settled(held events.Event) string {
 		line := "✔ " + name + " finished · " + file
 		if held.PrintingKnown {
 			line += " · " + duration(held.Printing)
-		}
-
-		if held.FilamentKnown {
-			line += " · " + grams(held.Filament)
 		}
 
 		return line

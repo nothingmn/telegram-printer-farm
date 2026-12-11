@@ -726,3 +726,31 @@ func manifestText(t *testing.T) string {
 
 	return string(raw)
 }
+
+// TestTheManifestAndTheProcessAgreeOnTheVersion is the check the host makes at every start: it compares
+// the version in module.yaml with the one the process reports at handshake as an exact string, and a
+// mismatch installs and then never starts. Nothing read the two together until this test existed.
+func TestTheManifestAndTheProcessAgreeOnTheVersion(t *testing.T) {
+	declared, err := os.ReadFile("module.yaml")
+	if err != nil {
+		t.Fatalf("module.yaml: %v", err)
+	}
+
+	version := ""
+
+	for _, line := range strings.Split(string(declared), "\n") {
+		if after, found := strings.CutPrefix(strings.TrimSpace(line), "version:"); found {
+			version = strings.TrimSpace(after)
+
+			break
+		}
+	}
+
+	if version == "" {
+		t.Fatal("module.yaml declares no version")
+	}
+
+	if got := string(release); got != version {
+		t.Fatalf("module.yaml says %q and the process reports %q, and the host refuses to start that", version, got)
+	}
+}

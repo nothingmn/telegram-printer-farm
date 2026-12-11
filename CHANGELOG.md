@@ -7,6 +7,23 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.2 - 2026-12-11
+
+### Fixed
+
+- A word in a one-to-one chat that is not a command is answered once. It used to edit the old console and
+  post a copy of the same farm a moment later; now the answer is a single fresh message.
+- An answer posted at the bottom of a one-to-one chat can no longer be overtaken by a repaint of the message
+  it was replacing.
+- The catch-up line after a lost event stream now arrives in every chat. In a group it named no printer, so
+  there was no message to carry it and it was written and never seen.
+- A message that could not be sent is replayed for six hours, like a line. Its record used to expire after
+  five minutes, so a restart later than that dropped it silently.
+- The finished line no longer names an estimated mass. Turning a length of filament into grams assumes a
+  diameter and a density the module cannot see, so it says the file and how long the print ran.
+- A chat bound by an earlier release now records whether it is one person or a group the first time it is
+  spoken to, which is what decides whether news is a message or a line.
+
 ## 0.4.1 - 2026-12-11
 
 ### Fixed

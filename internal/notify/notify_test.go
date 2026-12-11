@@ -184,7 +184,10 @@ func TestAnUnknownEndIsAnnouncedNowhere(t *testing.T) {
 	}
 }
 
-// TestAFinishedPrintSaysHowLongAndHowMuch is the one message most worth keeping.
+// TestAFinishedPrintSaysHowLong is the one message most worth keeping. It names the file and how long
+// the print ran, and it does not name a mass: the platform reports a length of filament at most, and
+// turning millimetres into grams means assuming a diameter and a density — a figure this module would
+// be inventing on a machine whose material it can only half see.
 func TestAFinishedPrintSaysHowLongAndHowMuch(t *testing.T) {
 	held := &poster{}
 	held2 := notifier(held, notify.Options{})
@@ -203,10 +206,14 @@ func TestAFinishedPrintSaysHowLongAndHowMuch(t *testing.T) {
 
 	text := held.messages()[0].text
 
-	for _, want := range []string{"finished", "6h 22m", "about 271 g"} {
+	for _, want := range []string{"finished", "milk-crate", "6h 22m"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the message %q does not say %q", text, want)
 		}
+	}
+
+	if strings.Contains(text, " g") {
+		t.Fatalf("the message %q names a mass the platform did not report", text)
 	}
 }
 
