@@ -737,6 +737,70 @@ func TestAPressThatDrawsTheFleetInAPrivateChatIsAnsweredAtTheBottom(t *testing.T
 	}
 }
 
+// TestABotsMessageIsNotAPerson is the operator's report from the chat: he was told that
+// "Hermes MK4 (@hermes_3dprinter_bot)" wanted into Robs Home, a join request was recorded
+// for the bot's own id, and the bot answered itself. The update carried is_bot on its
+// sender and the module never looked at it.
+//
+// A bot is not a person, and the door is for people: nothing is recorded, nothing is
+// answered, and no screen is drawn.
+func TestABotsMessageIsNotAPerson(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.handle(context.Background(), telegram.Update{
+		UpdateID: 7,
+		Message: &telegram.Message{
+			MessageID: 20,
+			From: &telegram.User{
+				ID:        6050591659,
+				IsBot:     true,
+				FirstName: "Hermes MK4",
+				Username:  "hermes_3dprinter_bot",
+			},
+			Chat: telegram.Chat{ID: 102, Type: "private"},
+			Text: "hello",
+		},
+	})
+
+	if held := f.store.Doc().PendingRequests(time.Now().UTC()); len(held) != 0 {
+		t.Fatalf("a bot was recorded as waiting to be let in: %+v", held)
+	}
+
+	if sent := f.held.sendsIn(102); sent != 0 {
+		t.Fatalf("a message from a bot was answered with %d messages", sent)
+	}
+
+	if _, known := f.store.Doc().ViewFor(102, ""); known {
+		t.Fatal("a message from a bot drew a console")
+	}
+}
+
+// TestAPressFromABotIsIgnored is the same rule for a button: a press this module never
+// offered, arriving from a bot, is not a person asking for anything.
+func TestAPressFromABotIsIgnored(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.pressed(context.Background(), &telegram.CallbackQuery{
+		ID:   "press-bot",
+		From: telegram.User{ID: 6050591659, IsBot: true, FirstName: "Hermes MK4"},
+		Message: &telegram.Message{
+			MessageID: 5,
+			Chat:      telegram.Chat{ID: 102, Type: "private"},
+		},
+		Data: "fl",
+	})
+
+	if answers := f.held.sender.answered(); len(answers) != 0 {
+		t.Fatalf("a press from a bot was answered: %+v", answers)
+	}
+
+	if _, known := f.store.Doc().ViewFor(102, ""); known {
+		t.Fatal("a press from a bot drew a screen")
+	}
+}
+
 // TestAPlainMessageFromAStrangerDrawsNothing holds the other half: a message that is not
 // a command from somebody off the list is the door and nothing else, so refreshing the
 // fleet never becomes a way into the chat for a stranger.

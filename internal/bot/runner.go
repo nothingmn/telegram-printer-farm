@@ -301,6 +301,21 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 
 	user := userOf(message)
 
+	// A bot is not a person, and the door is for people.
+	//
+	// Telegram carries is_bot on every sender and this module ignored it, so an update
+	// that claimed to come from this very bot was treated as a stranger asking to be let
+	// in: the operator's own chat was told that Hermes MK4 wanted entry to Robs Home, a
+	// join request was recorded in the store for the bot's own id, and the bot answered
+	// itself. Whatever put a bot-authored message on the wire, no answer to it is right,
+	// so it is dropped here and named in the log in case it comes back.
+	if user.ID == 0 || user.IsBot {
+		r.logf("update %d from chat %d was dropped: its sender is a bot (%d, %s), and a bot is not a person",
+			update.UpdateID, message.Chat.ID, user.ID, displayName(user))
+
+		return
+	}
+
 	// What Telegram says about a person is fresher than anything the store holds,
 	// so it is recorded as it arrives. It is silent about anybody the allowlist does
 	// not hold: a stranger's name belongs to the door, not to the list.

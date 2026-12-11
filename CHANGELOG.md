@@ -7,6 +7,17 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.6 - 2026-12-11
+
+### Fixed
+
+- A message or a button press that arrives from a bot is ignored. Telegram marks every
+  sender with is_bot and this module never looked at it, so an update claiming to come from
+  the module's own bot was treated as a stranger at the door: the chat was told that
+  "Hermes MK4 (@hermes_3dprinter_bot)" wanted into the farm, a join request was recorded
+  under the bot's own id, and the bot answered itself. Nothing from a bot is recorded,
+  answered or drawn now, and one log line names the sender if it happens again.
+
 ## 0.3.5 - 2026-12-11
 
 ### Fixed

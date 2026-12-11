@@ -99,6 +99,14 @@ func (r *Runner) pressed(ctx context.Context, press *telegram.CallbackQuery) {
 		return
 	}
 
+	// A bot is not a person: a press this module never offered, arriving from one,
+	// is dropped rather than answered or dored.
+	if press.From.IsBot || press.From.ID == 0 {
+		r.logf("a press from a bot (%d) in chat %d was dropped", press.From.ID, press.Message.Chat.ID)
+
+		return
+	}
+
 	chat := r.chatOf(press.Message.Chat.ID, press.Message.MessageID, press.From, nil)
 
 	// A press is a person talking to the bot as surely as a message is, and a one-to-one
