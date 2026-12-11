@@ -2,6 +2,7 @@ package printer
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,8 +72,72 @@ func TestAFirmwareThatSaysWhatItWantsIsCarried(t *testing.T) {
 		t.Fatal("the body was dropped")
 	}
 
-	if dialogue.Text != "A filament specified in the G-code is\neither not loaded or wrong type." {
-		t.Fatalf("the body was rewritten: %q", dialogue.Text)
+	if dialogue.Text != "A filament specified in the G-code is either not loaded or wrong type." {
+		t.Fatalf("the body is %q, want the machine's own sentence on one line", dialogue.Text)
+	}
+}
+
+// TestWhateverADeviceSaysAsADialogIsOneBoundedLine is the review finding: a dialog is
+// the machine's own strings, and nothing in a state tree bounds them. A firmware bug, a
+// debug build or a printer this module was never tested against can publish a body of a
+// kilobyte and button labels with newlines in them, and every one of those characters
+// would end up in a chat message, a Telegram key or a log line.
+func TestWhateverADeviceSaysAsADialogIsOneBoundedLine(t *testing.T) {
+	long := strings.Repeat("warning: the sheet is not where the printer expects it\n", 40)
+	label := strings.Repeat("Ignore\nand carry on with ", 20)
+
+	state := map[string]json.RawMessage{
+		PathState:         json.RawMessage(`"ATTENTION"`),
+		PathDialogID:      json.RawMessage(`472729298`),
+		PathDialogCode:    json.RawMessage(`"13109` + strings.Repeat("9", 60) + `"`),
+		PathDialogTitle:   json.RawMessage(`"` + strings.ReplaceAll(long, "\n", `\n`) + `"`),
+		PathDialogText:    json.RawMessage(`"` + strings.ReplaceAll(long, "\n", `\n`) + `"`),
+		PathDialogButtons: json.RawMessage(`["` + strings.ReplaceAll(label, "\n", `\n`) + `","Abort"]`),
+	}
+
+	got := DialogueOf(state)
+
+	held := map[string]string{
+		"code":  got.Code,
+		"title": got.Title,
+		"text":  got.Text,
+		"words": got.Words(),
+	}
+	caps := map[string]int{
+		"code":  maxDialogCode,
+		"title": maxDialogTitle,
+		"text":  maxDialogText,
+		"words": maxDialogTitle,
+	}
+
+	for field, value := range held {
+		if strings.ContainsAny(value, "\n\r	") {
+			t.Fatalf("the %s is %q, which is not one line", field, value)
+		}
+
+		if runes := len([]rune(value)); runes > caps[field] {
+			t.Fatalf("the %s is %d runes, past the %d a message holds", field, runes, caps[field])
+		}
+	}
+
+	if len(got.Buttons) != 2 {
+		t.Fatalf("the buttons are %v", got.Buttons)
+	}
+
+	for _, label := range got.Buttons {
+		if strings.ContainsAny(label, "\n\r	") {
+			t.Fatalf("the button label %q is not one line", label)
+		}
+
+		if runes := len([]rune(label)); runes > maxDialogButton {
+			t.Fatalf("the button label is %d runes, past the %d a key holds", runes, maxDialogButton)
+		}
+	}
+
+	// The id is the machine's number and an answer carries it back, so it is the one
+	// field that must survive exactly as published.
+	if got.ID != "472729298" {
+		t.Fatalf("the dialog id is %q, want the number the machine issued", got.ID)
 	}
 }
 

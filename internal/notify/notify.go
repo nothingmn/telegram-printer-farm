@@ -556,7 +556,9 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 	return replayed, dropped
 }
 
-// clipText shortens a message for a log line.
+// clipText shortens a message for a log line, counting the ellipsis inside `most`: the
+// limit is what a person reads, not what is kept. It is the same rule
+// internal/printer cuts a dialog to, so a ceiling means one thing in both places.
 func clipText(text string, most int) string {
 	runes := []rune(text)
 
@@ -564,7 +566,11 @@ func clipText(text string, most int) string {
 		return text
 	}
 
-	return string(runes[:most]) + "…"
+	if most < 1 {
+		return ""
+	}
+
+	return strings.TrimRight(string(runes[:most-1]), " ") + "…"
 }
 
 // first reports whether this printer has not asked for a person within the
@@ -952,29 +958,48 @@ func AttentionText(name, code, machine string, buttons []string) string {
 	return "⚠ " + name + " needs you · " + faults.Sentence(code, machine, buttons)
 }
 
+// maxDialogWords is the most of a machine's own wording one line carries. A dialog's
+// fields are the device's own strings with nothing bounding them, so the reading this
+// package is handed is cut at the ceiling the printer's record is read at
+// (internal/printer states the same 200 for a body and 100 for a heading), and one
+// long sentence on the frame cannot make a line longer than one long sentence on the
+// record.
+const maxDialogWords = 200
+
 // dialogWords is the machine's own heading or body, whichever it sent, folded onto one
-// line: a dialog's body is several lines on a screen and a message in a chat has one.
+// line and cut to what a line in a chat holds: a dialog's body is several lines on a
+// screen and a message in a chat has one.
 func dialogWords(dialog *events.Dialog) string {
 	if dialog == nil {
 		return ""
 	}
 
+	words := oneLine(dialog.Text)
 	if title := oneLine(dialog.Title); title != "" {
-		return title
+		words = title
 	}
 
-	return oneLine(dialog.Text)
+	return clipText(words, maxDialogWords)
 }
 
 // dialogButtonLabels is the labels a dialog offers, and none for a printer that has
 // no dialog up: an issues frame can carry the reason without the dialog when the host
 // saw it in the issue list alone.
+//
+// Every label keeps its place in the list, because the place is what a press carries:
+// an empty label is left as an empty entry for the key builder to skip rather than
+// dropped here, which would make every button after it answer for its neighbour.
 func dialogButtonLabels(dialog *events.Dialog) []string {
 	if dialog == nil {
 		return nil
 	}
 
-	return dialog.Buttons
+	labels := make([]string, 0, len(dialog.Buttons))
+	for _, label := range dialog.Buttons {
+		labels = append(labels, clipText(oneLine(label), maxButtonText))
+	}
+
+	return labels
 }
 
 // oneLine folds a machine's wording onto one line.

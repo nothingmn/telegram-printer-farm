@@ -95,6 +95,11 @@ type Issue struct {
 // raises an attention state with a code and three buttons and sends no title or text
 // at all. Title and Text are the machine's words when a firmware does send them, and
 // they are shown rather than parsed.
+//
+// Code, Title, Text and each button label are folded onto one line and cut to a stated
+// length as they are read, because a device's own strings are the one thing here that
+// arrives unbounded and everything below them ends up in a message, a key or a log
+// line. The caps are set out above dialogueOf; ID is the one field left as published.
 type Dialogue struct {
 	// ID is the firmware's own name for this dialog. A dialog action carries it back
 	// unchanged, so the printer answers the question that is on its screen and not
@@ -131,14 +136,64 @@ func oneLineText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// dialogueOf reads the reserved dialog subtree out of a state tree.
+// The caps on what a device reports as a dialog.
+//
+// A state tree is the machine's own data and nothing in it is bounded: a firmware bug,
+// a debug build or a printer this module was never tested against can publish a dialog
+// whose body is a kilobyte, whose heading is a paragraph, and whose button labels carry
+// newlines. All of it leaves this process — into a chat message, into a log line, into a
+// Telegram key — so it is folded onto one line and cut to a length a message and a log
+// line hold, at the one place it is read. What is stored is what is reported: no caller
+// has to remember to bound it again.
+//
+// A button label has a second journey the other three do not: the module answers a
+// dialog by sending the label back, and what it sends is the value read here. A
+// firmware whose labels ran past maxDialogButton would therefore be answered with the
+// trimmed label, the host would refuse it, and the person would read "Nothing was
+// sent". No printer on this farm comes close — these are words like Retry and Abort,
+// and Telegram itself refuses a key past 63 characters — and a stated limit is worth
+// more here than an unbounded line.
+const (
+	maxDialogCode   = 32
+	maxDialogButton = 64
+	maxDialogTitle  = 100
+	maxDialogText   = 200
+)
+
+// clipped is oneLineText with a ceiling: the line a chat and a log line can hold, cut
+// to limit runes so a multi-byte character is never split in half.
+func clipped(text string, limit int) string {
+	folded := oneLineText(text)
+
+	runes := []rune(folded)
+	if len(runes) <= limit {
+		return folded
+	}
+
+	return strings.TrimRight(string(runes[:limit-1]), " ") + "…"
+}
+
+// dialogueOf reads the reserved dialog subtree out of a state tree, bounded as above.
+//
+// The id is left exactly as published: it is a number the machine issued and an answer
+// carries it back, so it is the one part of a dialog that is not this module's to
+// shorten.
 func dialogueOf(tree map[string]json.RawMessage) Dialogue {
+	labels := textsValue(tree, PathDialogButtons)
+	var buttons []string
+
+	for _, label := range labels {
+		if held := clipped(label, maxDialogButton); held != "" {
+			buttons = append(buttons, held)
+		}
+	}
+
 	dialogue := Dialogue{
 		ID:      tokenValue(tree, PathDialogID),
-		Code:    textValue(tree, PathDialogCode),
-		Title:   textValue(tree, PathDialogTitle),
-		Text:    textValue(tree, PathDialogText),
-		Buttons: textsValue(tree, PathDialogButtons),
+		Code:    clipped(textValue(tree, PathDialogCode), maxDialogCode),
+		Title:   clipped(textValue(tree, PathDialogTitle), maxDialogTitle),
+		Text:    clipped(textValue(tree, PathDialogText), maxDialogText),
+		Buttons: buttons,
 	}
 
 	return dialogue

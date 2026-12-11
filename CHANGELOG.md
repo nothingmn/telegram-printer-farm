@@ -7,6 +7,26 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.3 - 2026-12-11
+
+### Fixed
+
+- What a printer says in a dialog is folded onto one line and cut to a stated length
+  where it is read, for all four fields a device reports: the code, each button label,
+  the heading and the body. Before, the heading and the body were folded only where they
+  were drawn and nothing was capped at all, so a machine that sent its dialog across
+  several lines, or a paragraph where a sentence belongs, could open a gap in a card,
+  break a key, or put a kilobyte into a message and into a log line. The ceilings are 32
+  characters for the code, 64 for a button label, 100 for the heading and 200 for the
+  body, each ending in an ellipsis where it was cut.
+- The same four fields arriving on the platform's event frame are bounded the same way,
+  so the notification about a printer and that printer's card cannot disagree about how
+  long its machine is allowed to be.
+- A dialog whose button label runs past 64 characters is shown trimmed. The answer is
+  sent with the label the machine published, so such a label would be refused rather
+  than answered: no printer this module has met comes near it, and the failure is a
+  sentence in the chat rather than a button that does nothing.
+
 ## 0.3.2 - 2026-12-11
 
 ### Fixed
