@@ -7,6 +7,51 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.0 - 2026-12-10
+
+### Changed
+
+- **Telegram no longer notifies for print events.** Everything about a printer is now an edit of a
+  message the chat already holds, and Telegram does not notify for an edit. A print that starts, a
+  print that ends and a machine that needs a person are a line inside that printer's message: it is
+  there when somebody looks, and it arrives silently. That is the trade, taken deliberately — the
+  message is current all the time instead of arriving once, and a phone no longer buzzes for the
+  farm. Only a message from a person rings it now.
+- A chat holds **one console message**. Every command, and every button that is not about one
+  printer — the menu, the fleet, the prints that ended, the alerts, the people, the help — is
+  answered by editing it. Nothing posts a screen and then deletes the old one, so the history stops
+  growing on its own.
+- Each printer gets **a message of its own**, posted the first time the chat is shown that printer
+  and edited from then on: the state word the printer published, what it is doing, the print, the
+  temperatures, the z height and the keys its state accepts at that moment. It is pinned once, when
+  it is posted, so the cards stay at the top of the chat. The console is not pinned.
+- What happened to a printer is a **line held above its card for five minutes** and then dropped by
+  the next paint, with no restart: `▶ Hermes MK4 started`, `✔ Hermes MK4 finished · 3h 11m`,
+  `⚠ Hermes MK4 needs you · the steel sheet isn't on the bed (13109) · Retry / Ignore / Abort`,
+  `… Hermes MK4 is not reporting · last heard 12m ago`.
+- **A press is answered where it was pressed.** A confirmation under a printer's card, and the
+  sentence the verb it confirms earns, both stay in that printer's message. A command typed in the
+  chat is answered in the console. Neither writes into the other.
+- The store is **schema version 5**. The upgrade drops the outbox rows a version 4 document holds —
+  a row written by 0.2.x names no printer, so there is no message to put it in — and changes
+  nothing else: chats, people, screens, what was announced, the requests, the confirmations, the
+  mutes, the volumes, the memory, the offsets and the cursor come through as written. A line
+  written down by 0.2.x and not yet delivered is lost at the upgrade rather than arriving after it.
+
+### Fixed
+
+- A card that is open now follows the machine. It is repainted when that printer's reading moves, or
+  when the platform publishes an event about it, at most once every five seconds for one message,
+  and it is not touched at all when the text and the keys would come out identical. A card left open
+  through a print used to freeze at the numbers it was opened with.
+- A printer's message somebody deleted is posted once more and the new id is remembered, instead of
+  the module spending the rest of the print editing a message that is no longer there.
+- A chat where the bot may not manage pinned messages still gets its cards: the refusal is one line
+  in the log, and the card is drawn anyway.
+- The fleet and the alerts screen, which are made of a reading, are repainted while somebody is
+  looking at them; a console on any other screen is left alone until the next command, and a
+  printer's change never rewrites it.
+
 ## 0.2.14 - 2026-12-10
 
 ### Fixed

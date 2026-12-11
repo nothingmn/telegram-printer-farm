@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,37 +13,85 @@ import (
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
 
-// Board is the one message each chat holds.
+// Board is the messages a chat holds: one console, and one per printer.
 //
-// Every screen is an edit of it: /fleet, a printer's card, the stop
-// confirmation, the people list. Nothing accumulates in the chat, the history
-// stays a log of what was announced, and "back" is a button rather than a scroll.
+// # One console, one message per printer
 //
-// The message id lives in the module's own store, keyed by chat, so a restart
-// repaints the same message instead of posting a second one for ever. An instance
-// the operator granted no directory cannot remember an id: it runs, and every
-// screen is a new message, which is worse and said out loud in the README.
+// Every screen is an edit of a message that already exists. The console is the
+// chat's own screen — the menu, the fleet, the prints that ended, the alerts, the
+// people — and a command typed in the chat is answered there. A printer's card is
+// not a screen the console ever shows: it lives in that printer's own message, which
+// was posted the first time the chat saw the printer, is pinned so it stays at the
+// top of the chat, and is edited for ever afterwards. Nothing accumulates, and the
+// state of the farm is one screen plus one card per machine rather than a scroll of
+// snapshots somebody has to clear.
+//
+// # Where the ids live
+//
+// The message ids live in the module's own store, keyed by chat and by the printer
+// each message is about, so a restart repaints the same messages instead of posting
+// a second set for ever. An instance the operator granted no directory cannot
+// remember an id: it runs, and every screen is a new message, which is worse and said
+// out loud in the README.
+//
+// # The lines above a card
+//
+// What happened to a printer — a print that started, one that ended, a machine asking
+// for a person, one that went quiet — is not a message of its own any more. It is a
+// line held above that printer's card for a few minutes and then dropped. The lines
+// are written down in the store before they are shown (see internal/notify), and this
+// is the one place that puts them on a message and, once the edit has landed, takes
+// the rows away.
 type Board struct {
 	store  *store.Store
 	queue  Queue
 	client Sender
+	lines  Lines
 	now    func() time.Time
 	logf   func(format string, args ...any)
 
-	// shown is the fingerprint of the bytes each chat's one message last drew.
+	// shown is the fingerprint of the bytes each message last drew.
 	//
-	// It is what makes a repaint free when nothing changed: the board is repainted
-	// from a reading that moves every couple of seconds, and an edit that would
-	// draw the same text and the same keys is skipped before any call is made
-	// rather than sent and refused as "message is not modified". Telegram's limit
-	// is about one edit a second per chat, and a board that spent it on identical
+	// It is what makes a repaint free when nothing changed: a card is repainted from
+	// a reading that moves every couple of seconds, and an edit that would draw the
+	// same text and the same keys is skipped before any call is made rather than sent
+	// and refused as "message is not modified". Telegram's limit is about one edit a
+	// second per chat, and a chat holding six messages that spent it on identical
 	// pictures would have none left for the ones that matter.
 	//
-	// It is memory, not the store: after a restart the first paint of an open
-	// screen is one edit, which either lands or answers "not modified", and both
-	// are a success.
+	// It is memory, not the store: after a restart the first paint of a message is
+	// one edit, which either lands or answers "not modified", and both are a success.
 	mu    sync.Mutex
-	shown map[int64]string
+	shown map[boardKey]string
+
+	// live is the news this process has already drawn on a message and not yet let go:
+	// the rows go as soon as the edit that carried them returns, so what keeps a line
+	// above a card for its few minutes after that is this memory, and what takes it away
+	// is the row's own expiry read here on every paint.
+	live map[boardKey][]liveLine
+
+	// pinWarned is the chats this process has already said it could not pin in.
+	// A refusal is usually about the bot's rights in the chat, which do not change
+	// on their own, so one line per chat is a report and one line per message is a
+	// log nobody reads.
+	pinWarned map[int64]bool
+}
+
+// boardKey names one message: the chat, and the printer whose card it is, with an
+// empty device for the console.
+type boardKey struct {
+	chat   int64
+	device string
+}
+
+// Lines is the news written down for one printer's message and not yet shown in it.
+// *store.Store satisfies it through the adapter in main, so this package holds no
+// queue and no outbox of its own.
+type Lines interface {
+	// Pending answers the rows still worth drawing at one moment, oldest first.
+	Pending(chatID int64, deviceID string, at time.Time) []store.Outbox
+	// Done removes the rows one paint carried. A row whose edit did not land stays.
+	Done(ids []string) error
 }
 
 // NewBoard builds a board over a store which may be nil.
@@ -51,26 +101,51 @@ func NewBoard(st *store.Store, queue Queue, client Sender, logf func(format stri
 	}
 
 	return &Board{
-		store:  st,
-		queue:  queue,
-		client: client,
-		now:    time.Now,
-		logf:   logf,
-		shown:  map[int64]string{},
+		store:     st,
+		queue:     queue,
+		client:    client,
+		now:       time.Now,
+		logf:      logf,
+		shown:     map[boardKey]string{},
+		live:      map[boardKey][]liveLine{},
+		pinWarned: map[int64]bool{},
 	}
 }
 
-// View answers the message id and screen a chat holds.
-func (b *Board) View(chatID int64) (store.View, bool) {
+// WithLines gives the board the news it draws above a card, and answers the board so
+// a caller can build it in one expression.
+//
+// It is a second call rather than a constructor argument because a module with no
+// data directory has no lines to draw: nothing was written down anywhere, so the
+// board is built without one and a card is just its card.
+func (b *Board) WithLines(lines Lines) *Board {
+	b.lines = lines
+
+	return b
+}
+
+// View answers the message id and screen a chat holds for one message: the console
+// when device is empty, and that printer's message when it names one.
+func (b *Board) View(chatID int64, device string) (store.View, bool) {
 	if b.store == nil {
 		return store.View{}, false
 	}
 
-	return b.store.Doc().ViewFor(chatID)
+	return b.store.Doc().ViewFor(chatID, device)
 }
 
-// Views is every chat's one message, as the store holds them. It is how a
-// repaint finds the chats whose screen draws a printer that has just changed.
+// ViewForMessage answers which message of a chat one id is, which is how a press
+// finds out whether it came from the console or from a printer's card.
+func (b *Board) ViewForMessage(chatID, messageID int64) (store.View, bool) {
+	if b.store == nil {
+		return store.View{}, false
+	}
+
+	return b.store.Doc().ViewForMessage(chatID, messageID)
+}
+
+// Views is every message this bot holds, as the store holds them. It is how a
+// repaint finds the chats whose message draws a printer that has just changed.
 func (b *Board) Views() []store.View {
 	if b.store == nil {
 		return nil
@@ -79,16 +154,27 @@ func (b *Board) Views() []store.View {
 	return b.store.Doc().Views
 }
 
-// PaintFresh draws a screen as a new message and adopts it as the chat's one screen.
+// Paint redraws one of a chat's messages, in place.
 //
-// It is what a command is answered with: the screen appears under what the person just
-// typed, instead of being edited into a message a week up the history. The message it
-// replaces is deleted, so the chat keeps one screen and the announcements around it.
-func (b *Board) PaintFresh(chatID int64, build Builder) error {
-	return b.queue.EnqueueCoalesced(chatID, "board", func(ctx context.Context) (telegram.Message, error) {
+// device names the message the caller means: the console when it is empty, that
+// printer's card when it is not. The screen decides in the end, because a builder is
+// the thing that knows what it draws — a card names its printer and lands in that
+// printer's message whatever the caller guessed — and the guess only decides which
+// key the repaint is coalesced under.
+//
+// The builder runs on the send queue's goroutine, before the edit, so a screen that
+// needs a read makes it there rather than on the poll goroutine. An edit Telegram
+// refuses because nothing changed is a success: this module paints the same screen
+// repeatedly and a repaint is not a failure. A message the person deleted answers
+// "message to edit not found", and the answer to that is one replacement, posted and
+// remembered, never a stream of them.
+func (b *Board) Paint(chatID int64, device string, build Builder) error {
+	return b.queue.EnqueueCoalesced(chatID, coalesceKey(device), func(ctx context.Context) (telegram.Message, error) {
 		page, err := build(ctx)
 		if err != nil {
 			if errors.Is(err, ErrNoPaint) {
+				// A repaint with nothing to draw: the message is on a screen this
+				// board does not redraw from a reading, so it is left exactly as it is.
 				return telegram.Message{}, nil
 			}
 
@@ -97,164 +183,271 @@ func (b *Board) PaintFresh(chatID int64, build Builder) error {
 			return telegram.Message{}, err
 		}
 
-		held, known := b.View(chatID)
-
-		sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
-			ChatID:      chatID,
-			Text:        page.Text,
-			ReplyMarkup: page.Keys,
-		})
-		if err != nil {
-			return sent, err
+		target := device
+		if page.Device != "" {
+			target = page.Device
 		}
 
-		// The new id goes on record first, and the old screen is removed only once the
-		// store has it. A delete that raced the save would leave a chat whose saved
-		// screen is a message that no longer exists.
-		saved := sent.MessageID != 0 && b.remember(chatID, sent.MessageID, page) == nil
-
-		if !saved {
-			return sent, nil
-		}
-
-		if known && held.MessageID != 0 && held.MessageID != sent.MessageID {
-			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
-				b.logf("the screen chat %d held before could not be removed: %v", chatID, err)
-
-				// Telegram refuses to delete a message older than 48 hours. The screen
-				// stays, so its buttons go: a screen nobody can press is history, and one
-				// that still answers is a second control in a chat meant to hold one.
-				if err := b.client.ClearButtons(ctx, chatID, held.MessageID); err != nil {
-					b.logf("the buttons on the screen chat %d held before could not be removed: %v", chatID, err)
-				}
-			}
-		}
-
-		return sent, nil
+		return b.paint(ctx, chatID, target, page)
 	})
 }
 
-// same reports whether a chat's message already draws this page, byte for byte.
-func (b *Board) same(chatID int64, page Page) bool {
-	held := fingerprint(page)
+// paint is the edit itself, once the screen is built and the message it belongs in is
+// known. It runs on the send queue's goroutine.
+func (b *Board) paint(ctx context.Context, chatID int64, device string, page Page) (telegram.Message, error) {
+	text, drawn := b.composed(chatID, device, page)
+
+	held, known := b.View(chatID, device)
+
+	if known && held.MessageID != 0 && b.same(chatID, device, text, page.Keys) {
+		// The message already shows these exact bytes. Nothing is sent: an edit here
+		// would be refused as "not modified" at best, and would spend this chat's one
+		// edit a second at worst. The lines it carries are in it, so they are done.
+		b.delivered(chatID, device)
+
+		return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
+	}
+
+	if known && held.MessageID != 0 {
+		edited, err := b.client.EditMessageText(ctx, telegram.EditMessageTextParams{
+			ChatID:      chatID,
+			MessageID:   held.MessageID,
+			Text:        text,
+			ReplyMarkup: page.Keys,
+		})
+		if err == nil {
+			b.remember(chatID, device, edited.MessageID, page, drawn)
+			b.delivered(chatID, device)
+
+			return edited, nil
+		}
+
+		if telegram.IsNotModified(err) {
+			b.remember(chatID, device, held.MessageID, page, drawn)
+			b.delivered(chatID, device)
+
+			return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
+		}
+
+		if !telegram.IsEditImpossible(err) {
+			// A timeout, a 429, a server error: the message is still there and the
+			// next repaint will try again. Posting a new one here is what turned a
+			// two-minute network blip into three stray messages in a farmer's chat,
+			// each a stale copy of a card he was already reading.
+			return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, err
+		}
+
+		b.logf("the message for chat %d and printer %q can no longer be edited, so a new one is posted: %v",
+			chatID, device, err)
+	}
+
+	sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
+		ChatID:      chatID,
+		Text:        text,
+		ReplyMarkup: page.Keys,
+	})
+	if err != nil {
+		return sent, err
+	}
+
+	if sent.MessageID != 0 {
+		_ = b.remember(chatID, device, sent.MessageID, page, drawn)
+		b.delivered(chatID, device)
+	}
+
+	// A printer's message is pinned where it was posted, so the card of a machine
+	// somebody is watching stays at the top of the chat instead of being pushed up
+	// by the conversation. The console is not pinned: it is where a person's
+	// commands are answered, and pinning it would put a second thing at the top of
+	// the chat to compete with the cards, which are the point.
+	if device != "" {
+		b.pin(ctx, chatID, sent.MessageID)
+	}
+
+	return sent, nil
+}
+
+// pin holds one printer's message at the top of its chat, and tolerates a refusal.
+//
+// Telegram refuses a pin when the bot may not manage pinned messages in that chat,
+// and when the chat already holds as many as it allows. Neither is a reason to stop
+// drawing the card: the message is posted, it is being edited, and the person sees
+// it. So a refusal is one line per chat and the paint carries on. Nothing is ever
+// unpinned — an old card that stays pinned is the same card, still current.
+func (b *Board) pin(ctx context.Context, chatID, messageID int64) {
+	if b.client == nil || messageID == 0 {
+		return
+	}
+
+	if err := b.client.PinMessage(ctx, chatID, messageID); err != nil {
+		b.mu.Lock()
+		warned := b.pinWarned[chatID]
+		b.pinWarned[chatID] = true
+		b.mu.Unlock()
+
+		if warned {
+			return
+		}
+
+		b.logf("the message for printer in chat %d could not be pinned, and the card is drawn anyway: %v",
+			chatID, err)
+	}
+}
+
+// liveLine is one line this process has drawn on one message, and when it stops being
+// news.
+type liveLine struct {
+	id    string
+	text  string
+	until time.Time
+}
+
+// composed is what one message will say: the lines that are still news, then the
+// screen. It answers the text and the fingerprint of it, so the caller compares the
+// bytes it is about to draw rather than the page it started from.
+func (b *Board) composed(chatID int64, device string, page Page) (text string, drawn string) {
+	text = page.Text
+
+	if b.lines != nil {
+		if block := b.linesAbove(chatID, device); block != "" {
+			text = block + "\n\n" + text
+		}
+	}
+
+	return text, fingerprint(text, page.Keys)
+}
+
+// linesAbove answers the news one message carries, newest last: what has been written
+// down and not yet drawn, and what this process has already drawn and not yet let go.
+//
+// It is where a row is taken up. The row is dropped the moment the edit carrying it
+// returns — that is the durability half, and it is what keeps a dead process's line from
+// waiting for ever — and the line then lives in this process's memory until the moment
+// the row named. A restart therefore clears a line somebody was still reading, which is
+// the honest cost of a few minutes of news: it is said in the changelog rather than
+// papered over with a second record on disk.
+func (b *Board) linesAbove(chatID int64, device string) string {
+	key := boardKey{chat: chatID, device: device}
+	now := b.now()
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	shown, known := b.shown[chatID]
+	kept := make([]liveLine, 0, len(b.live[key])+1)
+	known := make(map[string]bool, len(b.live[key])+1)
+
+	for _, line := range b.live[key] {
+		if !line.until.IsZero() && !now.Before(line.until) {
+			continue
+		}
+
+		kept = append(kept, line)
+		known[line.id] = true
+	}
+
+	for _, row := range b.lines.Pending(chatID, device, now) {
+		if known[row.ID] {
+			continue
+		}
+
+		kept = append(kept, liveLine{id: row.ID, text: row.Text, until: row.Until})
+		known[row.ID] = true
+	}
+
+	b.live[key] = kept
+
+	if len(kept) == 0 {
+		return ""
+	}
+
+	lines := make([]string, 0, len(kept))
+	for _, line := range kept {
+		lines = append(lines, line.text)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// delivered takes away the rows a paint carried, after the edit that carried them
+// returned. A failure here is one line: the message shows the line, and the cost of a
+// row that stays is the same line drawn once more.
+func (b *Board) delivered(chatID int64, device string) {
+	if device == "" || b.lines == nil {
+		return
+	}
+
+	held := b.lines.Pending(chatID, device, b.now())
+	if len(held) == 0 {
+		return
+	}
+
+	ids := make([]string, 0, len(held))
+	for _, entry := range held {
+		if entry.ID != "" {
+			ids = append(ids, entry.ID)
+		}
+	}
+
+	if len(ids) == 0 {
+		return
+	}
+
+	if err := b.lines.Done(ids); err != nil {
+		b.logf("chat %d has the line, but the record of it could not be cleared: %v", chatID, err)
+	}
+}
+
+// same reports whether a message already draws these bytes.
+func (b *Board) same(chatID int64, device, text string, keys *telegram.InlineKeyboardMarkup) bool {
+	held := fingerprint(text, keys)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	shown, known := b.shown[boardKey{chat: chatID, device: device}]
 
 	return known && shown == held
 }
 
-// fingerprint is what a page would put on the screen: the text and the keys,
-// serialised, so a repaint of the same picture compares equal.
-func fingerprint(page Page) string {
-	keys := ""
+// coalesceKey is the queue key one message's paint is folded under.
+//
+// A console repaint and a printer's repaint are different jobs, so a burst on three
+// printers is three messages repainted once each rather than one message repainted
+// three times with the picture of whichever arrived last.
+func coalesceKey(device string) string {
+	if device == "" {
+		return "console"
+	}
 
-	if page.Keys != nil {
-		if raw, err := json.Marshal(page.Keys); err == nil {
-			keys = string(raw)
+	return "printer:" + device
+}
+
+// fingerprint is what a message would put on the screen: the text and the keys,
+// serialised, so a repaint of the same picture compares equal.
+func fingerprint(text string, keys *telegram.InlineKeyboardMarkup) string {
+	drawn := ""
+
+	if keys != nil {
+		if raw, err := json.Marshal(keys); err == nil {
+			drawn = string(raw)
 		}
 	}
 
-	return page.Text + "\x00" + keys
+	return text + "\x00" + drawn
 }
 
-// Paint redraws a chat's one message, in place.
-//
-// The builder runs on the send queue's goroutine, before the edit, so a screen
-// that needs a read makes it there rather than on the poll goroutine. An edit that
-// Telegram refuses because nothing changed is a success: this module paints the
-// same screen repeatedly and a repaint is not a failure. Any other refusal is a
-// message the person deleted or one this bot may not edit, and the answer to both
-// is a fresh board rather than nothing.
-func (b *Board) Paint(chatID int64, build Builder) error {
-	return b.queue.EnqueueCoalesced(chatID, "board", func(ctx context.Context) (telegram.Message, error) {
-		page, err := build(ctx)
-		if err != nil {
-			if errors.Is(err, ErrNoPaint) {
-				// A repaint with nothing to draw: the screen is not one this
-				// board redraws from a reading, so it is left exactly as it is.
-				return telegram.Message{}, nil
-			}
-
-			b.logf("the screen for chat %d could not be built: %v", chatID, err)
-
-			return telegram.Message{}, err
-		}
-
-		held, known := b.View(chatID)
-
-		if known && held.MessageID != 0 && b.same(chatID, page) {
-			// The message already shows these exact bytes. Nothing is sent: an
-			// edit here would be refused as "not modified" at best, and would
-			// spend this chat's one edit a second at worst.
-			return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
-		}
-
-		if known && held.MessageID != 0 {
-			edited, err := b.client.EditMessageText(ctx, telegram.EditMessageTextParams{
-				ChatID:      chatID,
-				MessageID:   held.MessageID,
-				Text:        page.Text,
-				ReplyMarkup: page.Keys,
-			})
-			if err == nil {
-				b.remember(chatID, edited.MessageID, page)
-
-				return edited, nil
-			}
-
-			if telegram.IsNotModified(err) {
-				b.remember(chatID, held.MessageID, page)
-
-				return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, nil
-			}
-
-			if !telegram.IsEditImpossible(err) {
-				// A timeout, a 429, a server error: the message is still there and the
-				// next repaint will try again. Posting a new one here is what turned a
-				// two-minute network blip into three stray messages in a farmer's chat,
-				// each a stale copy of a card he was already reading.
-				return telegram.Message{MessageID: held.MessageID, Chat: telegram.Chat{ID: chatID}}, err
-			}
-
-			b.logf("the board in chat %d can no longer be edited, so a new one is posted: %v", chatID, err)
-		}
-
-		sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
-			ChatID:      chatID,
-			Text:        page.Text,
-			ReplyMarkup: page.Keys,
-		})
-		if err != nil {
-			return sent, err
-		}
-
-		if sent.MessageID != 0 {
-			_ = b.remember(chatID, sent.MessageID, page)
-		}
-
-		return sent, nil
-	})
-}
-
-// remember records which message this chat's board lives in, and what it draws.
+// remember records which message one screen lives in, and what it draws.
 //
 // A failed write is logged rather than answered: the message is already on the
-// screen, and the cost of a lost id is one stale board above the next one, not a
+// screen, and the cost of a lost id is one stale message above the next one, not a
 // person seeing nothing.
-// remember records which message a chat's screen is, and answers whether the store took
-// it. A caller that is about to act on the answer — deleting the screen it replaces —
-// needs to know: without the new id on record, a restart repaints the old message and the
-// chat holds two.
-func (b *Board) remember(chatID, messageID int64, page Page) error {
+func (b *Board) remember(chatID int64, device string, messageID int64, page Page, drawn string) error {
 	if messageID == 0 {
-		return errors.New("bot: a message id of zero is not a screen")
+		return errors.New("bot: a message id of zero is not a message")
 	}
 
 	b.mu.Lock()
-	b.shown[chatID] = fingerprint(page)
+	b.shown[boardKey{chat: chatID, device: device}] = drawn
 	b.mu.Unlock()
 
 	if b.store == nil {
@@ -266,7 +459,7 @@ func (b *Board) remember(chatID, messageID int64, page Page) error {
 			ChatID:    chatID,
 			MessageID: messageID,
 			Screen:    page.Screen,
-			Device:    page.Device,
+			Device:    device,
 			Person:    page.Person,
 			EditedAt:  b.now().UTC(),
 		})
@@ -274,10 +467,19 @@ func (b *Board) remember(chatID, messageID int64, page Page) error {
 		return nil
 	})
 	if err != nil {
-		b.logf("the board's message id for chat %d was not saved: %v", chatID, err)
+		b.logf("the message id for chat %d and printer %q was not saved: %v", chatID, device, err)
 
 		return err
 	}
 
 	return nil
+}
+
+// describe is a message's owner in a log line: the console, or which printer.
+func describe(device string) string {
+	if device == "" {
+		return "the console"
+	}
+
+	return fmt.Sprintf("printer %q", device)
 }

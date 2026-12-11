@@ -393,7 +393,7 @@ func TestAChatThisBotDoesNotSpeakInIsNotRepainted(t *testing.T) {
 		t.Fatalf("open the card: %v", err)
 	}
 
-	if _, known := h.store.Doc().ViewFor(h.chat.ChatID); !known {
+	if _, known := h.store.Doc().ViewFor(h.chat.ChatID, "abc"); !known {
 		t.Fatalf("the card left no screen behind, so there is nothing to guard")
 	}
 

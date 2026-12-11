@@ -2,115 +2,195 @@ package main
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nothingmn/telegram-printer-farm/internal/bot"
 	"github.com/nothingmn/telegram-printer-farm/internal/events"
 	"github.com/nothingmn/telegram-printer-farm/internal/notify"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
 
-// sinkSender records what actually left the process. It is a telegram.Sender, so a
-// queue can be built over it exactly as it is over the real client.
-type sinkSender struct {
-	mu   sync.Mutex
-	sent []telegram.SendMessageParams
+// rigSent is what actually left the process: every message posted, every message edited,
+// and every pin. Nothing here is a double except the far end of the wire.
+type rigSent struct {
+	mu    sync.Mutex
+	sent  []telegram.SendMessageParams
+	edits []telegram.EditMessageTextParams
+	pins  []int64
+	next  int64
 }
 
-func (s *sinkSender) SendMessage(_ context.Context, params telegram.SendMessageParams) (telegram.Message, error) {
+func (s *rigSent) SendMessage(_ context.Context, params telegram.SendMessageParams) (telegram.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.next++
 	s.sent = append(s.sent, params)
 
-	return telegram.Message{MessageID: int64(len(s.sent)), Chat: telegram.Chat{ID: params.ChatID}}, nil
+	return telegram.Message{MessageID: s.next, Chat: telegram.Chat{ID: params.ChatID}}, nil
 }
 
-func (s *sinkSender) EditMessageText(_ context.Context, params telegram.EditMessageTextParams) (telegram.Message, error) {
+func (s *rigSent) EditMessageText(_ context.Context, params telegram.EditMessageTextParams) (telegram.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.edits = append(s.edits, params)
+
 	return telegram.Message{MessageID: params.MessageID, Chat: telegram.Chat{ID: params.ChatID}}, nil
 }
 
-func (s *sinkSender) messages() []telegram.SendMessageParams {
+func (s *rigSent) AnswerCallbackQuery(context.Context, telegram.AnswerCallbackQueryParams) error {
+	return nil
+}
+
+func (s *rigSent) DeleteMessage(context.Context, int64, int64) error { return nil }
+
+func (s *rigSent) ClearButtons(context.Context, int64, int64) error { return nil }
+
+func (s *rigSent) PinMessage(_ context.Context, _ int64, messageID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.pins = append(s.pins, messageID)
+
+	return nil
+}
+
+func (s *rigSent) messages() []telegram.SendMessageParams {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	return append([]telegram.SendMessageParams(nil), s.sent...)
 }
 
-// notificationRig is the notification path as main.go composes it: a store with a
-// bound chat, the real notifier, the real queue, and a sink where the message lands.
-// Nothing here is a double except the far end of the wire.
-func notificationRig(t *testing.T, capacity int) (*sinkSender, *notify.Notifier, *telegram.Queue, *store.Store) {
-	t.Helper()
+// drew is the last text this printer's message was given: the edit if there was one,
+// and the message it was posted as otherwise. The first paint of a card is a send, and
+// every one after it is an edit, so a test about what the message says asks this.
+func (s *rigSent) drew() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	st, _ := withStore(t)
-
-	if err := st.Update(func(doc *store.Document) error {
-		return doc.AddChat(store.Chat{ID: 100000001, Title: "Robs Home", Kind: "private"})
-	}); err != nil {
-		t.Fatalf("bind the chat: %v", err)
+	if len(s.edits) > 0 {
+		return s.edits[len(s.edits)-1].Text
 	}
 
-	sink := &sinkSender{}
-	queue := telegram.NewQueue(sink, telegram.QueueOptions{
-		Interval: time.Millisecond,
-		Capacity: capacity,
-		Logf:     t.Logf,
-	})
+	if len(s.sent) > 0 {
+		return s.sent[len(s.sent)-1].Text
+	}
 
-	held := notify.New(notify.Options{
+	return ""
+}
+
+func (s *rigSent) edited() []telegram.EditMessageTextParams {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]telegram.EditMessageTextParams(nil), s.edits...)
+}
+
+// rigQueue runs a job as it is enqueued, so a paint is on the message by the time the
+// notice returns. It is what a test needs to be able to assert one thing at a time; the
+// real queue's coalescing is internal/telegram's own test.
+type rigQueue struct{}
+
+func (rigQueue) Enqueue(_ int64, job telegram.Job) error {
+	_, err := job(context.Background())
+
+	return err
+}
+
+func (rigQueue) EnqueueCoalesced(chatID int64, _ string, job telegram.Job) error {
+	return rigQueue{}.Enqueue(chatID, job)
+}
+
+// rig is the notification path as main.go composes it: a store with a bound chat, the
+// real notifier, the real board, and a sink where the message lands.
+//
+// The one thing it stands in for is the repainter: instead of marking a message dirty
+// and painting it on the queue's clock, a notice paints that printer's card at once, so
+// the test is about what the line does to the message rather than about when.
+type rig struct {
+	sink   *rigSent
+	board  *bot.Board
+	store  *store.Store
+	notify *notify.Notifier
+	chatID int64
+}
+
+const rigChat = 100000001
+
+// newRig builds one over a directory, so a second rig can be built on the same store and
+// stand for a restart.
+func newRig(t *testing.T, st *store.Store) *rig {
+	t.Helper()
+
+	sink := &rigSent{}
+	board := bot.NewBoard(st, rigQueue{}, sink, t.Logf).WithLines(storeLines{st})
+
+	held := &rig{sink: sink, board: board, store: st, chatID: rigChat}
+
+	held.notify = notify.New(notify.Options{
 		FarmName: "Robs Home",
 		Chats:    func() []int64 { return st.Doc().FarmChats() },
 		Volume:   st.Doc().Volume,
 		Muted:    st.Doc().Muted,
 		Code:     func(string) string { return "abcd1234" },
 		Outbox:   storeOutbox{st},
+		SpeaksIn: func(chatID int64) bool { return st.Doc().SpeaksIn(chatID) },
 		Logf:     t.Logf,
-	}, queuePoster{queue})
+	}, paintAt{board})
 
-	return sink, held, queue, st
+	return held
 }
 
-// waitForMessage blocks until the sink holds at least one message, or the test's
-// patience runs out.
-func waitForMessage(t *testing.T, sink *sinkSender) []telegram.SendMessageParams {
+// paintAt is lineNotice with the repainter's clock taken out: it draws the printer's card
+// now, which is what a mark would eventually ask the repainter to do.
+type paintAt struct{ board *bot.Board }
+
+func (p paintAt) Notice(chatID int64, deviceID string) {
+	err := p.board.Paint(chatID, deviceID, func(context.Context) (bot.Page, error) {
+		return bot.Page{Screen: store.ScreenCard, Text: "the card of " + deviceID, Device: deviceID}, nil
+	})
+	if err != nil {
+		panic(err)
+	}
+}
+
+// withChat is a store with one bound chat, which is what every install has before a
+// message is drawn.
+func withChat(t *testing.T) *store.Store {
 	t.Helper()
 
-	deadline := time.Now().Add(3 * time.Second)
-
-	for time.Now().Before(deadline) {
-		if held := sink.messages(); len(held) > 0 {
-			return held
-		}
-
-		time.Sleep(5 * time.Millisecond)
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
 	}
 
-	t.Fatalf("no message reached the sink inside three seconds")
+	if err := st.Update(func(doc *store.Document) error {
+		return doc.AddChat(store.Chat{ID: rigChat, Title: "Robs Home", Kind: "private"})
+	}); err != nil {
+		t.Fatalf("bind the chat: %v", err)
+	}
 
-	return nil
+	return st
 }
 
-// TestAFinishedPrintIsDelivered is the sentence this module exists to say, asserted
-// through the real notifier and the real queue: a print settles, and a message
-// arrives in the chat the operator bound.
+// TestAFinishedPrintIsALineInThePrintersMessage is the sentence this module exists to
+// say, and the shape this release gives it: the print settles, the printer's own message
+// is edited, and nothing is posted into the chat.
 //
-// It is deliberately the test the three earlier failures lacked. Each of those was
-// found from a phone, because every test here asserted a specific way of failing —
-// no audience, an unfiltered volume, a refused job — and none asserted delivery.
-func TestAFinishedPrintIsDelivered(t *testing.T) {
-	sink, held, queue, _ := notificationRig(t, 0)
+// It is deliberately the test the three earlier failures lacked. Each of those was found
+// from a phone, because every test here asserted a specific way of failing — no audience,
+// an unfiltered volume, a refused job — and none asserted delivery.
+func TestAFinishedPrintIsALineInThePrintersMessage(t *testing.T) {
+	st := withChat(t)
+	held := newRig(t, st)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go queue.Run(ctx)
-
-	held.Announce(events.Event{
+	held.notify.Announce(events.Event{
 		Kind:          events.JobSettled,
 		DeviceID:      "0ddba11c",
 		Name:          "Hermes MK4",
@@ -120,71 +200,46 @@ func TestAFinishedPrintIsDelivered(t *testing.T) {
 		PrintingKnown: true,
 	})
 
-	delivered := waitForMessage(t, sink)
-
-	if len(delivered) != 1 {
-		t.Fatalf("%d messages were delivered, want exactly 1", len(delivered))
+	// The first paint of a printer's card posts it, and pins it. That is the only send.
+	if sent := held.sink.messages(); len(sent) != 1 {
+		t.Fatalf("%d messages were posted, want the one the card is", len(sent))
 	}
 
-	if delivered[0].ChatID != 100000001 {
-		t.Fatalf("the message went to chat %d, not the bound chat", delivered[0].ChatID)
+	if sent := held.sink.messages()[0]; sent.ChatID != rigChat {
+		t.Fatalf("the card went to chat %d, not the bound chat", sent.ChatID)
 	}
 
-	if !strings.HasPrefix(delivered[0].Text, "✔ Hermes MK4 finished") {
-		t.Fatalf("the message reads %q", delivered[0].Text)
+	last := held.sink.drew()
+
+	if !strings.Contains(last, "✔ Hermes MK4 finished") {
+		t.Fatalf("the message reads %q", last)
 	}
 
-	if !strings.Contains(delivered[0].Text, "3h 11m") {
-		t.Fatalf("the message does not say how long it printed: %q", delivered[0].Text)
-	}
-}
-
-// TestAFinishedPrintSurvivesAFullQueue is the same sentence under the condition that
-// lost it on 2026-11-29: the board's repaints had filled the queue, and the
-// notification was refused with it. A repaint can be recomputed; this cannot.
-func TestAFinishedPrintSurvivesAFullQueue(t *testing.T) {
-	sink, held, queue, _ := notificationRig(t, 1)
-
-	// One repaint fills a queue of capacity one. The queue is not running yet, so
-	// the repaint stays queued, exactly as a backlog of them sits during a slow
-	// spell on a live instance.
-	if err := queue.Enqueue(100000001, func(context.Context) (telegram.Message, error) {
-		return telegram.Message{}, nil
-	}); err != nil {
-		t.Fatalf("the repaint was not queued: %v", err)
+	if !strings.Contains(last, "3h 11m") {
+		t.Fatalf("the message does not say how long it printed: %q", last)
 	}
 
-	held.Announce(events.Event{
-		Kind:     events.JobSettled,
-		DeviceID: "0ddba11c",
-		Name:     "Hermes MK4",
-		File:     "fence.gcode",
-		Outcome:  events.OutcomeFinished,
-	})
+	if !strings.Contains(last, "the card of 0ddba11c") {
+		t.Fatalf("the line was drawn instead of the card: %q", last)
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// The line is above the card, which is the shape the operator asked for.
+	if strings.Index(last, "✔") > strings.Index(last, "the card of") {
+		t.Fatalf("the line is under the card: %q", last)
+	}
 
-	go queue.Run(ctx)
-
-	delivered := waitForMessage(t, sink)
-
-	if !strings.HasPrefix(delivered[0].Text, "✔ Hermes MK4 finished") {
-		t.Fatalf("the message that survived the queue reads %q", delivered[0].Text)
+	// And the row has gone, because the edit that carried it returned.
+	if rows := st.Doc().Outbox; len(rows) != 0 {
+		t.Fatalf("the line is still written down after a message carried it: %+v", rows)
 	}
 }
 
-// TestAFailedPrintIsDeliveredAsFailed holds the other outcome, because a module that
-// only announces success is a module that lies by silence.
-func TestAFailedPrintIsDeliveredAsFailed(t *testing.T) {
-	sink, held, queue, _ := notificationRig(t, 0)
+// TestAFailedPrintIsALineThatSaysFailed holds the other outcome, because a module that
+// only says how prints succeed is a module that lies by silence.
+func TestAFailedPrintIsALineThatSaysFailed(t *testing.T) {
+	held := newRig(t, withChat(t))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go queue.Run(ctx)
-
-	held.Announce(events.Event{
+	held.notify.Announce(events.Event{
 		Kind:          events.JobSettled,
 		DeviceID:      "0ddba11c",
 		Name:          "Hermes MK4",
@@ -194,64 +249,19 @@ func TestAFailedPrintIsDeliveredAsFailed(t *testing.T) {
 		ProgressKnown: true,
 	})
 
-	delivered := waitForMessage(t, sink)
+	if last := held.sink.drew(); !strings.Contains(last, "failed") {
+		t.Fatalf("a failed print reads %q", last)
+	}
 
-	if !strings.Contains(delivered[0].Text, "failed") {
-		t.Fatalf("a failed print was announced as %q", delivered[0].Text)
+	if sent := len(held.sink.messages()); sent != 1 {
+		t.Fatalf("%d messages were posted, want the card's one", sent)
 	}
 }
 
-// refusedSender is the far end of the wire on the afternoon of 2026-12-02: every
-// send is refused with the wait Telegram named, and nothing arrives.
-type refusedSender struct {
-	mu       sync.Mutex
-	attempts int
-}
-
-func (r *refusedSender) SendMessage(context.Context, telegram.SendMessageParams) (telegram.Message, error) {
-	r.mu.Lock()
-	r.attempts++
-	r.mu.Unlock()
-
-	return telegram.Message{}, errors.New("429 too many requests: retry after 11526")
-}
-
-func (r *refusedSender) EditMessageText(_ context.Context, _ telegram.EditMessageTextParams) (telegram.Message, error) {
-	return telegram.Message{}, errors.New("429 too many requests: retry after 11526")
-}
-
-func (r *refusedSender) tried() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.attempts
-}
-
-// waitForAttempts blocks until the far end has been asked at least once.
-func waitForAttempts(t *testing.T, sender *refusedSender, want int) {
-	t.Helper()
-
-	deadline := time.Now().Add(3 * time.Second)
-
-	for time.Now().Before(deadline) {
-		if sender.tried() >= want {
-			return
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	t.Fatalf("the send was attempted %d times inside three seconds, want %d", sender.tried(), want)
-}
-
-// TestANotificationSurvivesTheProcessThatQueuedIt is 2026-12-02 end to end, through
-// main's own wiring: a print finished while the bot was rate-limited, the message
-// was written down before it was queued, the process that queued it was killed with
-// the message still waiting, and the next process delivered it.
-//
-// The first half is the incident. Every send was refused, the log said the message
-// was sent, and the announced ledger meant nothing would ever ask again.
-func TestANotificationSurvivesTheProcessThatQueuedIt(t *testing.T) {
+// TestALineThatNeverReachedAMessageSurvivesTheProcessThatQueuedIt is 2026-12-02 end to
+// end, in the shape it takes now: the row was written down, the process that wrote it was
+// killed before any message carried it, and the next process drew it and cleared it.
+func TestALineThatNeverReachedAMessageSurvivesTheProcessThatQueuedIt(t *testing.T) {
 	dir := t.TempDir()
 
 	first, err := store.Open(dir)
@@ -260,29 +270,23 @@ func TestANotificationSurvivesTheProcessThatQueuedIt(t *testing.T) {
 	}
 
 	if err = first.Update(func(doc *store.Document) error {
-		return doc.AddChat(store.Chat{ID: 100000001, Title: "Robs Home", Kind: "private"})
+		return doc.AddChat(store.Chat{ID: rigChat, Title: "Robs Home", Kind: "private"})
 	}); err != nil {
 		t.Fatalf("bind the chat: %v", err)
 	}
 
-	refused := &refusedSender{}
-	queue := telegram.NewQueue(refused, telegram.QueueOptions{Interval: time.Millisecond, Logf: t.Logf})
-
-	held := notify.New(notify.Options{
+	// A notifier with no line at all: the row is written down and nothing is asked to
+	// draw it, which is exactly the instant a kill lands in.
+	written := notify.New(notify.Options{
 		FarmName: "Robs Home",
 		Chats:    func() []int64 { return first.Doc().FarmChats() },
 		Volume:   first.Doc().Volume,
 		Muted:    first.Doc().Muted,
-		Code:     func(string) string { return "abcd1234" },
 		Outbox:   storeOutbox{first},
 		Logf:     t.Logf,
-	}, queuePoster{queue})
+	}, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
-
-	go queue.Run(ctx)
-
-	held.Announce(events.Event{
+	written.Announce(events.Event{
 		Kind:     events.JobSettled,
 		DeviceID: "0ddba11c",
 		JobID:    "job-7",
@@ -291,77 +295,63 @@ func TestANotificationSurvivesTheProcessThatQueuedIt(t *testing.T) {
 		Outcome:  events.OutcomeFinished,
 	})
 
-	// Telegram refused it, so the row is still there and nothing was delivered.
-	waitForAttempts(t, refused, 1)
-
-	// The process is killed with the message waiting: this is the restart, and the
-	// queue's pending work and its memory die with it.
-	cancel()
-
 	stopped := first.Doc().Outbox
 	if len(stopped) != 1 {
-		t.Fatalf("%d rows are written down after a refused send, want 1", len(stopped))
+		t.Fatalf("%d rows are written down, want 1", len(stopped))
 	}
 
-	if stopped[0].JobID != "job-7" || stopped[0].ChatID != 100000001 {
+	if stopped[0].JobID != "job-7" || stopped[0].ChatID != rigChat || stopped[0].DeviceID != "0ddba11c" {
 		t.Fatalf("the row that survived reads %+v", stopped[0])
 	}
 
-	// The next process: the same directory, a queue that works, and the resume at
-	// start-up that main.go runs.
+	// The next process: the same directory, and the resume main.go runs at start-up.
 	second, err := store.Open(dir)
 	if err != nil {
 		t.Fatalf("reopen the store: %v", err)
 	}
 
-	sink := &sinkSender{}
-	next := telegram.NewQueue(sink, telegram.QueueOptions{Interval: time.Millisecond, Logf: t.Logf})
+	restarted := newRig(t, second)
 
-	restarted := notify.New(notify.Options{
-		FarmName: "Robs Home",
-		Chats:    func() []int64 { return second.Doc().FarmChats() },
-		Volume:   second.Doc().Volume,
-		Muted:    second.Doc().Muted,
-		Code:     func(string) string { return "abcd1234" },
-		Outbox:   storeOutbox{second},
-		Logf:     t.Logf,
-	}, queuePoster{next})
-
-	replayed, dropped := restarted.Resume()
-
+	replayed, dropped := restarted.notify.Resume()
 	if replayed != 1 || dropped != 0 {
 		t.Fatalf("the resume replayed %d and dropped %d, want 1 and none", replayed, dropped)
 	}
 
-	nextCtx, nextCancel := context.WithCancel(context.Background())
-	defer nextCancel()
-
-	go next.Run(nextCtx)
-
-	delivered := waitForMessage(t, sink)
-
-	if len(delivered) != 1 {
-		t.Fatalf("%d messages arrived after the restart, want 1", len(delivered))
+	if last := restarted.sink.drew(); !strings.Contains(last, "✔ Hermes MK4 finished") {
+		t.Fatalf("the line that survived the restart reads %q", last)
 	}
 
-	if !strings.HasPrefix(delivered[0].Text, "✔ Hermes MK4 finished") {
-		t.Fatalf("the message that survived the restart reads %q", delivered[0].Text)
+	// And the row goes only once the edit carrying it returned.
+	if rows := second.Doc().Outbox; len(rows) != 0 {
+		t.Fatalf("the delivered line is still written down: %+v", rows)
+	}
+}
+
+// TestAVolumeOfOffIsSilentAndABoundChatStillGetsItsCard keeps the two settings apart: the
+// volume is about what this chat is told, and a card it opens itself is always drawn.
+func TestAVolumeOfOffIsSilentAndABoundChatStillGetsItsCard(t *testing.T) {
+	st := withChat(t)
+
+	if err := st.Update(func(doc *store.Document) error {
+		return doc.SetVolume(rigChat, store.VolumeOff)
+	}); err != nil {
+		t.Fatalf("set the volume: %v", err)
 	}
 
-	if delivered[0].ChatID != 100000001 {
-		t.Fatalf("the replayed message went to chat %d, not the bound chat", delivered[0].ChatID)
+	held := newRig(t, st)
+
+	held.notify.Announce(events.Event{
+		Kind:     events.JobStarted,
+		DeviceID: "0ddba11c",
+		Name:     "Hermes MK4",
+		File:     "fence.gcode",
+	})
+
+	if rows := st.Doc().Outbox; len(rows) != 0 {
+		t.Fatalf("a chat on off was written a line: %+v", rows)
 	}
 
-	// And the row goes only once the send returned nil.
-	deadline := time.Now().Add(3 * time.Second)
-
-	for time.Now().Before(deadline) {
-		if len(second.Doc().Outbox) == 0 {
-			return
-		}
-
-		time.Sleep(5 * time.Millisecond)
+	if sent := len(held.sink.messages()); sent != 0 {
+		t.Fatalf("%d messages were posted into a chat that asked for none", sent)
 	}
-
-	t.Fatalf("the delivered message is still written down: %+v", second.Doc().Outbox)
 }

@@ -12,65 +12,79 @@ import (
 
 	"github.com/nothingmn/telegram-printer-farm/internal/events"
 	"github.com/nothingmn/telegram-printer-farm/internal/notify"
-	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
 )
 
-// message is one thing a notifier asked to send.
+// message is one line a notifier wrote down for one printer's message.
 type message struct {
 	chat   int64
+	device string
 	text   string
-	markup *telegram.InlineKeyboardMarkup
 }
 
-// poster records what a notifier sent. It has no edit at all, which is the point:
-// a notification is a message that stays, never a board that is rewritten.
+// notice is one ask for a message to be redrawn.
+type notice struct {
+	chat   int64
+	device string
+}
+
+// poster is where a notifier's lines land in a test: the outbox it writes rows to, and
+// the notices it asks for.
 //
-// The receipts are kept rather than called: the enqueue answering is not the send
-// answering, and a test that wants to see what the log says after a delivery calls
-// answer the way a queue would — after Send returned.
+// There is no send here at all, which is the point of this release. A notification is
+// a line held above a printer's card; the only thing that puts it there is the paint
+// the notice asks for, and that paint is internal/bot's job and its own tests'.
 type poster struct {
-	mu       sync.Mutex
-	sent     []message
-	fail     error
-	receipts []func(error)
+	mu      sync.Mutex
+	box     *outbox
+	notices []notice
 }
 
-func (p *poster) Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, receipt func(error)) error {
+// rows is this recorder's outbox, made on first use so a test that never asks for one
+// still has somewhere for the rows to go.
+func (p *poster) rows() *outbox {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.fail != nil {
-		return p.fail
+	if p.box == nil {
+		p.box = &outbox{}
 	}
 
-	p.sent = append(p.sent, message{chat: chatID, text: text, markup: markup})
-
-	if receipt != nil {
-		p.receipts = append(p.receipts, receipt)
-	}
-
-	return nil
+	return p.box
 }
 
-// answer calls every receipt this poster holds, as the queue does once its send
-// has returned.
-func (p *poster) answer(err error) {
+// Notice records that one message was asked to redraw.
+func (p *poster) Notice(chatID int64, deviceID string) {
 	p.mu.Lock()
-	held := make([]func(error), len(p.receipts))
-	copy(held, p.receipts)
-	p.receipts = nil
-	p.mu.Unlock()
+	defer p.mu.Unlock()
 
-	for _, receipt := range held {
-		receipt(err)
-	}
+	p.notices = append(p.notices, notice{chat: chatID, device: deviceID})
 }
 
+// messages is every line the notifier wrote down, in the order it wrote them.
 func (p *poster) messages() []message {
+	rows := p.rows().Waiting()
+
+	out := make([]message, 0, len(rows))
+
+	for _, row := range rows {
+		out = append(out, message{chat: row.ChatID, device: row.DeviceID, text: row.Text})
+	}
+
+	return out
+}
+
+// noticed is every message the notifier asked to redraw.
+func (p *poster) noticed() []notice {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return append([]message(nil), p.sent...)
+	return append([]notice(nil), p.notices...)
+}
+
+// delivered is what a paint earns: the rows it carried are taken away, and the message
+// is the thing that showed them.
+func (p *poster) delivered() {
+	p.rows().empty()
 }
 
 // notifier builds one over a single chat with the default volume.
@@ -87,16 +101,22 @@ func notifier(p *poster, options notify.Options) *notify.Notifier {
 		options.Code = func(string) string { return "ab12cd34" }
 	}
 
+	if options.Outbox == nil {
+		options.Outbox = p.rows()
+	}
+
 	return notify.New(options, p)
 }
 
-// TestAStartedPrintIsOneMessageWithTwoButtons is the shape the operator asked for:
-// a message of its own, and a way back into the board from it.
-func TestAStartedPrintIsOneMessageWithTwoButtons(t *testing.T) {
+// TestAStartedPrintIsOneLineForThatPrinter is the shape this release gives a
+// notification: a line, written down against the printer's own message, and no keys of
+// its own. The buttons a person presses are the card's, drawn under the line by the
+// message itself.
+func TestAStartedPrintIsOneLineForThatPrinter(t *testing.T) {
 	held := &poster{}
-	held2 := notifier(held, notify.Options{})
+	notified := notifier(held, notify.Options{})
 
-	held2.Announce(events.Event{
+	notified.Announce(events.Event{
 		Kind:     events.JobStarted,
 		DeviceID: "abc",
 		Name:     "Hermes MK4",
@@ -106,24 +126,19 @@ func TestAStartedPrintIsOneMessageWithTwoButtons(t *testing.T) {
 	messages := held.messages()
 
 	if len(messages) != 1 {
-		t.Fatalf("%d messages were sent, want 1", len(messages))
+		t.Fatalf("%d lines were written, want 1", len(messages))
 	}
 
 	if !strings.Contains(messages[0].text, "Hermes MK4 started") {
-		t.Fatalf("the message reads %q", messages[0].text)
+		t.Fatalf("the line reads %q", messages[0].text)
 	}
 
-	keys := messages[0].markup
-	if keys == nil || len(keys.InlineKeyboard) != 1 || len(keys.InlineKeyboard[0]) != 2 {
-		t.Fatalf("the notification carries %+v, want two buttons on one row", keys)
+	if messages[0].device != "abc" {
+		t.Fatalf("the line was written for printer %q, want abc", messages[0].device)
 	}
 
-	if keys.InlineKeyboard[0][0].CallbackData != "c:ab12cd34" {
-		t.Fatalf("the card button carries %q", keys.InlineKeyboard[0][0].CallbackData)
-	}
-
-	if keys.InlineKeyboard[0][1].Text != "Mute this printer" {
-		t.Fatalf("the second button reads %q", keys.InlineKeyboard[0][1].Text)
+	if noticed := held.noticed(); len(noticed) != 1 || noticed[0].device != "abc" {
+		t.Fatalf("the notice reads %+v, want the printer's own message", noticed)
 	}
 }
 
@@ -380,22 +395,6 @@ func TestACatchUpWithNothingToSaySaysNothing(t *testing.T) {
 	}
 }
 
-// TestAnUnqueueableNotificationIsLoggedNotPanicked keeps a full queue from taking
-// the watch down with it.
-func TestAnUnqueueableNotificationIsLoggedNotPanicked(t *testing.T) {
-	held := &poster{fail: telegram.ErrQueueFull}
-
-	logged := 0
-
-	held2 := notifier(held, notify.Options{Logf: func(string, ...any) { logged++ }})
-
-	held2.Announce(events.Event{Kind: events.JobStarted, DeviceID: "abc", Name: "MK4"})
-
-	if logged != 1 {
-		t.Fatalf("%d log lines for one undeliverable message, want 1", logged)
-	}
-}
-
 // lines is the log a notifier wrote, in the order it wrote it.
 type lines struct {
 	mu   sync.Mutex
@@ -483,6 +482,15 @@ func (o *outbox) Done(id string) error {
 	return nil
 }
 
+// empty takes every row away, which is what a paint does once the message carrying
+// them returned nil.
+func (o *outbox) empty() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.rows = nil
+}
+
 func (o *outbox) Waiting() []notify.Outstanding {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -490,18 +498,16 @@ func (o *outbox) Waiting() []notify.Outstanding {
 	return append([]notify.Outstanding(nil), o.rows...)
 }
 
-// TestANotificationIsQueuedThenDeliveredAndWrittenDown is the honesty the operator
-// asked for: a message accepted by the queue is in the queue and not in a chat, it
-// is written down before it is handed over, and only the send answering nil earns
-// the word delivered.
-func TestANotificationIsQueuedThenDeliveredAndWrittenDown(t *testing.T) {
+// TestALineIsWrittenDownThenAskedFor is the order the durability rests on: the row is
+// in the store before anything is asked to draw it, and it goes only when the paint
+// that carried it returned nil.
+func TestALineIsWrittenDownThenAskedFor(t *testing.T) {
 	held := &poster{}
-	box := &outbox{}
 	written := &lines{}
 
-	held2 := notifier(held, notify.Options{Outbox: box, Logf: written.logf})
+	notified := notifier(held, notify.Options{Logf: written.logf})
 
-	held2.Announce(events.Event{
+	notified.Announce(events.Event{
 		Kind:     events.JobSettled,
 		DeviceID: "abc",
 		JobID:    "job-1",
@@ -510,12 +516,12 @@ func TestANotificationIsQueuedThenDeliveredAndWrittenDown(t *testing.T) {
 		Outcome:  events.OutcomeFinished,
 	})
 
-	rows := box.Waiting()
+	rows := held.rows().Waiting()
 	if len(rows) != 1 {
 		t.Fatalf("%d rows were written down, want 1", len(rows))
 	}
 
-	if rows[0].ChatID != -100 || rows[0].JobID != "job-1" || rows[0].Kind != string(events.JobSettled) {
+	if rows[0].ChatID != -100 || rows[0].DeviceID != "abc" || rows[0].JobID != "job-1" || rows[0].Kind != string(events.JobSettled) {
 		t.Fatalf("the row reads %+v", rows[0])
 	}
 
@@ -527,101 +533,85 @@ func TestANotificationIsQueuedThenDeliveredAndWrittenDown(t *testing.T) {
 		t.Fatal("the row has no id, so nothing can name it later")
 	}
 
-	// Queued is as far as this goes: the enqueue answered, the send has not.
-	if written.find("queued for chat -100:") < 0 {
-		t.Fatalf("the queue taking the message was not logged: %v", written.all())
+	// The window a line is held for belongs to the row, so a restart cannot lengthen
+	// it and no reader has to invent one.
+	if rows[0].Until.IsZero() || rows[0].Until.Sub(rows[0].CreatedAt) != notify.LineFor {
+		t.Fatalf("the row lives until %s, want %s after %s", rows[0].Until, notify.LineFor, rows[0].CreatedAt)
 	}
 
-	if written.find("delivered to chat") >= 0 {
-		t.Fatalf("a message still in the queue was logged as delivered: %v", written.all())
+	// Nothing is sent, and the only thing asked for is that printer's message.
+	if len(held.noticed()) != 1 || held.noticed()[0] != (notice{chat: -100, device: "abc"}) {
+		t.Fatalf("the notice reads %+v, want one for chat -100 and printer abc", held.noticed())
 	}
 
-	if written.count("sent to chat") != 0 {
-		t.Fatalf("the log still says sent for a queued message: %v", written.all())
+	if written.find("written for chat -100 and printer \"abc\"") < 0 {
+		t.Fatalf("the line was not logged against its printer: %v", written.all())
 	}
 
-	// The queue now runs the send, and it works.
-	held.answer(nil)
+	// A paint carries it, and the row goes with it.
+	held.delivered()
 
-	if rows := box.Waiting(); len(rows) != 0 {
-		t.Fatalf("a delivered message is still written down: %+v", rows)
+	if rows := held.rows().Waiting(); len(rows) != 0 {
+		t.Fatalf("a line that a message carried is still written down: %+v", rows)
 	}
 
-	queued, delivered := written.find("queued for chat -100:"), written.find("delivered to chat -100:")
-	if delivered < 0 {
-		t.Fatalf("the delivery was not logged: %v", written.all())
-	}
-
-	if queued > delivered {
-		t.Fatalf("the log says delivered before queued: %v", written.all())
-	}
-
-	if sent, _ := held2.Counts(); sent != 1 {
-		t.Fatalf("the notifier counts %d delivered, want 1", sent)
+	if sent, _ := notified.Counts(); sent != 1 {
+		t.Fatalf("the notifier counts %d lines, want 1", sent)
 	}
 }
 
-// TestADeliveryThatFailedKeepsTheMessage is the 2026-12-02 incident in one
-// assertion: Telegram refused with a rate limit, the message stayed written down,
-// and nothing claimed it had arrived.
-func TestADeliveryThatFailedKeepsTheMessage(t *testing.T) {
+// TestALineNobodyDrewIsStillWrittenDown is the 2026-12-02 shape in its new form: the
+// paint never ran, so the row is still there and the next start asks for it again.
+func TestALineNobodyDrewIsStillWrittenDown(t *testing.T) {
 	held := &poster{}
-	box := &outbox{}
 	written := &lines{}
 
-	held2 := notifier(held, notify.Options{Outbox: box, Logf: written.logf})
+	notified := notifier(held, notify.Options{Logf: written.logf})
 
-	held2.Announce(events.Event{Kind: events.JobStarted, DeviceID: "abc", Name: "Hermes MK4"})
+	notified.Announce(events.Event{Kind: events.JobStarted, DeviceID: "abc", Name: "Hermes MK4"})
 
-	held.answer(errors.New("429 too many requests: retry after 11526"))
-
-	rows := box.Waiting()
-	if len(rows) != 1 {
-		t.Fatalf("a refused message left %d rows, want the one still waiting", len(rows))
+	if rows := held.rows().Waiting(); len(rows) != 1 {
+		t.Fatalf("a line nobody drew left %d rows, want the one still waiting", len(rows))
 	}
 
-	if written.find("could not deliver to chat -100:") < 0 {
-		t.Fatalf("the refusal was not logged: %v", written.all())
+	if written.find("written for chat -100 and printer") < 0 {
+		t.Fatalf("the write was not logged: %v", written.all())
 	}
 
-	if written.find("delivered to chat") >= 0 {
-		t.Fatalf("a refused message was logged as delivered: %v", written.all())
+	if written.find("delivered") >= 0 {
+		t.Fatalf("a line no message carries was logged as delivered: %v", written.all())
 	}
 
-	if sent, _ := held2.Counts(); sent != 0 {
-		t.Fatalf("the notifier counts %d delivered, want none", sent)
-	}
-
-	if failed := held2.Failed(); failed != 1 {
-		t.Fatalf("the notifier counts %d failures, want 1", failed)
+	if failed := notified.Failed(); failed != 0 {
+		t.Fatalf("the notifier counts %d failures, and nothing failed: the row is waiting", failed)
 	}
 }
 
 // TestARecordOlderThanTheWindowIsDropped is the replay window: a print that
-// finished four hours ago is worth saying, and one from yesterday is a message
-// nobody is still waiting for.
+// finished four hours ago is worth saying, and one from yesterday is a line nobody is
+// still waiting for.
 func TestARecordOlderThanTheWindowIsDropped(t *testing.T) {
 	now := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
-
-	box := &outbox{rows: []notify.Outstanding{
-		{ID: "stale", ChatID: -100, Text: "✔ Hermes MK4 finished · old", Kind: string(events.JobSettled), CreatedAt: now.Add(-7 * time.Hour)},
-		{ID: "fresh", ChatID: -100, Text: "✔ Hermes MK4 finished · new", Kind: string(events.JobSettled), CreatedAt: now.Add(-time.Hour)},
-	}}
 
 	held := &poster{}
 	written := &lines{}
 
-	held2 := notifier(held, notify.Options{Outbox: box, Now: func() time.Time { return now }, Logf: written.logf})
+	box := held.rows()
+	box.rows = []notify.Outstanding{
+		{ID: "stale", ChatID: -100, DeviceID: "abc", Text: "✔ Hermes MK4 finished · old", Kind: string(events.JobSettled), CreatedAt: now.Add(-7 * time.Hour)},
+		{ID: "fresh", ChatID: -100, DeviceID: "abc", Text: "✔ Hermes MK4 finished · new", Kind: string(events.JobSettled), CreatedAt: now.Add(-time.Hour), Until: now.Add(time.Minute)},
+	}
 
-	replayed, dropped := held2.Resume()
+	notified := notifier(held, notify.Options{Outbox: box, Now: func() time.Time { return now }, Logf: written.logf})
+
+	replayed, dropped := notified.Resume()
 
 	if replayed != 1 || dropped != 1 {
 		t.Fatalf("the resume replayed %d and dropped %d, want 1 and 1", replayed, dropped)
 	}
 
-	messages := held.messages()
-	if len(messages) != 1 || !strings.Contains(messages[0].text, "new") {
-		t.Fatalf("the resume sent %+v, want the fresh message alone", messages)
+	if noticed := held.noticed(); len(noticed) != 1 || noticed[0] != (notice{chat: -100, device: "abc"}) {
+		t.Fatalf("the resume asked for %+v, want the fresh line's printer alone", noticed)
 	}
 
 	if rows := box.Waiting(); len(rows) != 1 || rows[0].ID != "fresh" {
@@ -632,29 +622,60 @@ func TestARecordOlderThanTheWindowIsDropped(t *testing.T) {
 		t.Fatalf("the drop was not logged: %v", written.all())
 	}
 
-	// And the replayed message still has to be delivered before its row goes.
-	held.answer(nil)
+	// The row goes when a message carries it, and not before: a resume is the ask, not
+	// the delivery.
+	held.delivered()
 
 	if rows := box.Waiting(); len(rows) != 0 {
-		t.Fatalf("a delivered replay is still written down: %+v", rows)
+		t.Fatalf("a replayed line that a message carried is still written down: %+v", rows)
 	}
 }
 
-// TestAStoreThatCannotBeWrittenStillSends is the install with no data directory, or
-// one whose directory has gone read-only: the notification goes anyway, and the
-// operator is told once rather than once per print.
-func TestAStoreThatCannotBeWrittenStillSends(t *testing.T) {
+// TestALinePastItsOwnWindowIsNotReplayed is the difference between the two windows: a
+// row may be young enough to replay and still be past the five minutes it was held for,
+// and a restart at midnight must not put last night's print above this morning's card.
+func TestALinePastItsOwnWindowIsNotReplayed(t *testing.T) {
+	now := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
+
+	box := &outbox{rows: []notify.Outstanding{
+		{ID: "old", ChatID: -100, DeviceID: "abc", Text: "▶ Hermes MK4 started", CreatedAt: now.Add(-20 * time.Minute), Until: now.Add(-15 * time.Minute)},
+	}}
+
+	held := &poster{}
+	written := &lines{}
+
+	notified := notifier(held, notify.Options{Outbox: box, Now: func() time.Time { return now }, Logf: written.logf})
+
+	replayed, dropped := notified.Resume()
+
+	if replayed != 0 || dropped != 1 {
+		t.Fatalf("the resume replayed %d and dropped %d, want none and 1", replayed, dropped)
+	}
+
+	if len(held.noticed()) != 0 {
+		t.Fatalf("a line past its window was asked for: %+v", held.noticed())
+	}
+
+	if rows := box.Waiting(); len(rows) != 0 {
+		t.Fatalf("a line past its window is still written down: %+v", rows)
+	}
+}
+
+// TestAStoreThatCannotBeWrittenStillAsksForTheMessage is the install with no data
+// directory, or one whose directory has gone read-only: the card is still redrawn, and
+// the operator is told once rather than once per print.
+func TestAStoreThatCannotBeWrittenStillAsksForTheMessage(t *testing.T) {
 	held := &poster{}
 	box := &outbox{fail: errors.New("store: write beside /var/lib/x: read-only file system")}
 	written := &lines{}
 
-	held2 := notifier(held, notify.Options{Outbox: box, Logf: written.logf})
+	notified := notifier(held, notify.Options{Outbox: box, Logf: written.logf})
 
-	held2.Announce(events.Event{Kind: events.JobStarted, DeviceID: "abc", Name: "MK4"})
-	held2.Announce(events.Event{Kind: events.JobSettled, DeviceID: "abc", Name: "MK4", Outcome: events.OutcomeFinished})
+	notified.Announce(events.Event{Kind: events.JobStarted, DeviceID: "abc", Name: "MK4"})
+	notified.Announce(events.Event{Kind: events.JobSettled, DeviceID: "abc", Name: "MK4", Outcome: events.OutcomeFinished})
 
-	if messages := held.messages(); len(messages) != 2 {
-		t.Fatalf("%d messages went with the store unwritable, want 2", len(messages))
+	if noticed := held.noticed(); len(noticed) != 2 {
+		t.Fatalf("%d messages were asked to redraw with the store unwritable, want 2", len(noticed))
 	}
 
 	if counted := written.count("could not be written down"); counted != 1 {

@@ -285,8 +285,7 @@ func (c *Client) EditMessageText(ctx context.Context, params EditMessageTextPara
 }
 
 // DeleteMessage removes one message this module posted. It is used for one thing:
-// taking the screen the chat held out of it when a command posts the new one, so a
-// chat holds one screen rather than a column of them.
+// taking an answer out of a chat that a person no longer needs to read.
 func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) error {
 	params := struct {
 		ChatID    int64 `json:"chat_id"`
@@ -313,6 +312,26 @@ func (c *Client) ClearButtons(ctx context.Context, chatID, messageID int64) erro
 	}
 
 	return c.callWithin(ctx, "editMessageReplyMarkup", sendTimeout, params, nil)
+}
+
+// PinMessage holds one message at the top of its chat.
+//
+// It is how each printer's card stays where a person can see it: a chat with six
+// printers holds six pinned messages, and the one being watched is one swipe from the
+// top instead of a day up the history. Telegram refuses the call when the bot may not
+// manage pinned messages in that chat, and when the chat already holds as many as it
+// allows; both come back as an APIError and the caller logs one line and carries on,
+// because a card that is not pinned is still a card.
+func (c *Client) PinMessage(ctx context.Context, chatID, messageID int64) error {
+	params := struct {
+		ChatID    int64 `json:"chat_id"`
+		MessageID int64 `json:"message_id"`
+		// Silent, because a pin is not news: Telegram would otherwise buzz the chat
+		// for a card that was posted and pinned in the same second.
+		DisableNotification bool `json:"disable_notification"`
+	}{ChatID: chatID, MessageID: messageID, DisableNotification: true}
+
+	return c.callWithin(ctx, "pinChatMessage", sendTimeout, params, nil)
 }
 
 // AnswerCallbackQuery clears the pending mark a button press leaves on a client.

@@ -179,7 +179,12 @@ func card(chat *Chat, code string) error {
 	return chat.Paint(func(ctx context.Context) (Page, error) {
 		snapshot, known := Resolve(code, chat.Farm.Snapshots())
 		if !known {
-			return gonePage(chat.FarmName), nil
+			// The printer has left the farm, and the message this press came from is
+			// still its own: the card becomes a card of a machine that is gone,
+			// in the place the person is looking, rather than a sentence in the
+			// console underneath it. A press from the console has no printer to name
+			// and answers there.
+			return gonePage(chat.FarmName, chat.device()), nil
 		}
 
 		device, err := chat.Farm.Record(ctx, snapshot.ID)
@@ -202,22 +207,27 @@ func card(chat *Chat, code string) error {
 	})
 }
 
-// refresh redraws the screen the chat's message is already on.
+// refresh redraws the screen the message a press came on is already showing.
 //
 // It is the one button that is a function of what the message holds rather than of
-// what was pressed, so a card refreshes as a card and people refreshes as people.
+// what was pressed, so a card refreshes as a card and people refreshes as people. The
+// message is found by its id in this chat rather than assumed to be the console: a
+// Refresh under a printer's card redraws that card, and a Refresh under the console
+// redraws whatever command screen the console is on.
 func refresh(chat *Chat) error {
-	held, known := chat.Board.View(chat.ChatID)
+	held, known := chat.Board.ViewForMessage(chat.ChatID, chat.MessageID)
 	if !known {
 		return fleet(context.Background(), chat)
 	}
 
-	switch held.Screen {
-	case store.ScreenCard:
-		if held.Device != "" {
-			return card(chat, Code(held.Device))
-		}
+	// A message about a printer is its card, whatever screen it happens to be on: a
+	// confirmation has no nonce that can still stop anything, so the card is the
+	// honest screen to come back to.
+	if held.Device != "" {
+		return card(chat, Code(held.Device))
+	}
 
+	switch held.Screen {
 	case store.ScreenPeople:
 		return people(context.Background(), chat)
 
@@ -226,14 +236,6 @@ func refresh(chat *Chat) error {
 
 	case store.ScreenJobs:
 		return jobs(context.Background(), chat)
-
-	case store.ScreenStop:
-		// A redraw of a confirmation mints nothing: the nonce it was drawn with
-		// is the only one that can stop anything, so the card is the honest
-		// screen to come back to.
-		if held.Device != "" {
-			return card(chat, Code(held.Device))
-		}
 
 	case store.ScreenPerson:
 		return personPage(chat, held.Person)

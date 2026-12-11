@@ -504,20 +504,21 @@ func TestAnAllowedPersonGetsTheMenu(t *testing.T) {
 		t.Fatalf("an allowed person reads %v", texts)
 	}
 
-	view, known := f.store.Doc().ViewFor(102)
+	view, known := f.store.Doc().ViewFor(102, "")
 	if !known || view.Screen != store.ScreenMenu {
 		t.Fatalf("the chat's one message holds %+v", view)
 	}
 }
 
-// TestACommandIsAnsweredWhereThePersonIsLooking is the bug a phone found in 0.2.4.
+// TestACommandIsAnsweredInTheConsole is the rule this release turns around.
 //
-// Every screen edits the one message the chat holds, and that message was posted once
-// and then stayed where it was. A week of announcements later, a typed command edited a
-// message far above the conversation: six commands worked, the person saw only the
-// button's acknowledgement, and reported six broken commands. A command is answered with
-// a new message now, and the screen it replaces is taken out of the chat.
-func TestACommandIsAnsweredWhereThePersonIsLooking(t *testing.T) {
+// The release before this one answered a command with a new message and deleted the
+// previous screen, because editing a message a week up the history looked to the
+// operator like a command that had done nothing. He then said what it cost him: he was
+// clearing the chat to find the current state. So every command is an edit of one
+// console message now, and the count of messages this test makes is the count the
+// change is decided by.
+func TestACommandIsAnsweredInTheConsole(t *testing.T) {
 	f := newFixture(t)
 	f.auth.Seed(2)
 
@@ -538,25 +539,25 @@ func TestACommandIsAnsweredWhereThePersonIsLooking(t *testing.T) {
 		t.Fatalf("jobs: %v", err)
 	}
 
-	if edits := len(f.held.sender.edits); edits != 0 {
-		t.Fatalf("%d edits were made; a command is answered with a new message", edits)
+	if sent := len(f.held.sender.sent); sent != 1 {
+		t.Fatalf("%d messages were posted, want the one the console already is", sent)
 	}
 
-	if sent := len(f.held.sender.sent); sent != 2 {
-		t.Fatalf("%d messages were posted, want 2: the second command has its own", sent)
+	if edits := len(f.held.sender.edits); edits != 1 {
+		t.Fatalf("%d edits were made, want one: the second command edits the console", edits)
 	}
 
-	if second := f.held.sender.posted[1]; second == first {
-		t.Fatal("the second command was answered in the first command's message")
+	if id := f.held.sender.edits[0].MessageID; id != first {
+		t.Fatalf("the second command edited message %d, and the console is %d", id, first)
 	}
 
-	if len(f.held.sender.deleted) != 1 || f.held.sender.deleted[0] != first {
-		t.Fatalf("the replaced screen was not removed: deleted %v, wanted [%d]", f.held.sender.deleted, first)
+	if len(f.held.sender.deleted) != 0 {
+		t.Fatalf("a screen was deleted, and nothing is deleted any more: %v", f.held.sender.deleted)
 	}
 
-	held, known := f.held.chat.Board.View(102)
-	if !known || held.MessageID != f.held.sender.posted[1] {
-		t.Fatalf("the chat's screen is not the message just posted: view %+v", held)
+	held, known := f.held.chat.Board.View(102, "")
+	if !known || held.MessageID != first {
+		t.Fatalf("the chat's console is not the message it was posted as: view %+v", held)
 	}
 }
 

@@ -14,10 +14,11 @@ import (
 
 // The two clocks a repaint keeps.
 const (
-	// RepaintInterval is the least time between two repaints of one chat. It is
+	// RepaintInterval is the least time between two repaints of one message. It is
 	// Telegram's own guidance — about one message a second in a chat — and the
 	// board is never the reason a chat's limit is refused: a print reporting every
-	// two seconds, six chats and a farm of ten printers all fold into this.
+	// two seconds, six chats and a farm of ten printers all fold into this, and a
+	// chat holding a card per printer folds one message at a time.
 	RepaintInterval = 5 * time.Second
 
 	// RepaintScan is how often the readings are compared. A printing printer
@@ -29,7 +30,7 @@ const (
 
 // RepaintOptions is how a Repainter is built.
 type RepaintOptions struct {
-	// Board is the one message per chat, and Farm the readings behind it. Both
+	// Board is the messages a chat holds, and Farm the readings behind them. Both
 	// are required: a repainter with nothing to draw or nowhere to draw it is
 	// not built at all.
 	Board *Board
@@ -58,7 +59,7 @@ type RepaintOptions struct {
 	Logf func(format string, args ...any)
 }
 
-// Repainter repaints the screen a chat already holds when what it shows changes.
+// Repainter repaints the messages a chat already holds when what they show changes.
 //
 // # Why the board could not stay where it was
 //
@@ -69,19 +70,27 @@ type RepaintOptions struct {
 // operator had to press the stale button before it redrew. The reading was never
 // wrong — the message was just never asked again.
 //
+// # One message at a time
+//
+// A chat is a console and a message per printer, and each of them is painted on its
+// own. A printer that moves repaints that printer's message in every chat that has
+// one, and touches nothing else; the console is repainted only when the screen it
+// happens to be showing would say something different, which is what the board's own
+// byte comparison decides. Marks are free and idempotent — they take a lock, add to a
+// count and poke a channel — so a subscription callback can make one without stalling
+// the stream.
+//
 // # What marks a printer dirty
 //
 // Two lanes, because the platform publishes two: the durable event lane (a print
 // starting, settling, a printer needing a person, a record changing) marks the
 // printer its frame is about, immediately; and the telemetry lane is read every
-// RepaintScan, where each printer's reading is compared with the one the screens
-// last drew and the ones that moved are marked. Marks are free and idempotent —
-// they take a lock, add to a count and poke a channel — so a subscription callback
-// can make one without stalling the stream.
+// RepaintScan, where each printer's reading is compared with the one the messages
+// last drew and the ones that moved are marked.
 //
 // # What a repaint costs
 //
-// A chat is painted at most once a second, and a paint whose text and keys are
+// A message is painted at most once an interval, and a paint whose text and keys are
 // byte-identical to what the message already shows is skipped by the board before
 // any call is made. Both together are the answer to "progress moving every two
 // seconds must not become an edit storm": the second is what makes the common case
@@ -91,7 +100,7 @@ type RepaintOptions struct {
 //
 // Painting is a builder handed to the send queue, so the host reads a card needs
 // happen on the queue's goroutine and never on the poll's or on a subscription
-// callback's. This type only decides *when* to ask and *which* chats.
+// callback's. This type only decides *when* to ask and *which* messages.
 type Repainter struct {
 	board       *Board
 	farm        Printers
@@ -108,12 +117,19 @@ type Repainter struct {
 	wake chan struct{}
 
 	mu        sync.Mutex
-	dirty     map[int64]uint64
-	painted   map[int64]uint64
-	at        map[int64]time.Time
+	dirty     map[paintKey]uint64
+	painted   map[paintKey]uint64
+	at        map[paintKey]time.Time
 	known     map[string]string
 	baselined bool
 	repaints  int
+}
+
+// paintKey names one message: the chat, and the printer whose card it is, with an
+// empty device for the console.
+type paintKey struct {
+	chat   int64
+	device string
 }
 
 // NewRepainter builds the repainter. A nil board or farm gives nil, which every
@@ -152,19 +168,19 @@ func NewRepainter(options RepaintOptions) *Repainter {
 		now:         options.Now,
 		logf:        options.Logf,
 		wake:        make(chan struct{}, 1),
-		dirty:       map[int64]uint64{},
-		painted:     map[int64]uint64{},
-		at:          map[int64]time.Time{},
+		dirty:       map[paintKey]uint64{},
+		painted:     map[paintKey]uint64{},
+		at:          map[paintKey]time.Time{},
 		known:       map[string]string{},
 	}
 }
 
-// Mark says that these printers have changed, so every chat whose current screen
-// draws one of them is repainted.
+// Mark says that these printers have changed, so every message whose screen draws one
+// of them is repainted.
 //
 // It never paints and never waits: the caller is a subscription callback or the
 // scanner, and a repaint that happened here would be an edit made on the event
-// stream's goroutine. Nothing is marked when no chat holds a screen at all, which
+// stream's goroutine. Nothing is marked when a chat holds no message at all, which
 // is the ordinary case for a farm nobody has opened.
 func (r *Repainter) Mark(deviceIDs ...string) {
 	if r == nil || len(deviceIDs) == 0 {
@@ -185,7 +201,7 @@ func (r *Repainter) Mark(deviceIDs ...string) {
 			continue
 		}
 
-		r.dirty[view.ChatID]++
+		r.dirty[paintKey{chat: view.ChatID, device: view.Device}]++
 		marked = true
 	}
 
@@ -196,29 +212,57 @@ func (r *Repainter) Mark(deviceIDs ...string) {
 	}
 }
 
-// shows reports whether one chat's screen draws a printer that has just changed: a
-// card of that printer, the fleet board, whose every line is one of them, or the
-// alerts screen, which groups the whole farm by what wants a person.
+// MarkLine says that one printer's message in one chat has news to draw: a print that
+// started, one that ended, a machine asking for a person.
 //
-// The alerts screen is on this list because the two things it is for arrive as
+// It is deliberately narrower than Mark. The line belongs to that chat's message and
+// to no other, so a chat that has muted the printer, or is on errors only, is not
+// woken to redraw a picture that will come out the same.
+func (r *Repainter) MarkLine(chatID int64, deviceID string) {
+	if r == nil || deviceID == "" {
+		return
+	}
+
+	r.mu.Lock()
+	r.dirty[paintKey{chat: chatID, device: deviceID}]++
+	r.mu.Unlock()
+
+	r.poke()
+}
+
+// shows reports whether one message draws a printer that has just changed.
+//
+// A printer's message is on this list when it is showing the card, which is the
+// screen a repaint keeps current, and when it is showing the page for a machine that
+// has left the farm, because a printer that comes back must find its card again. A
+// confirmation, a dialog and a sentence an answer left behind are moments somebody is
+// reading, and are not redrawn from a reading.
+//
+// The console is on this list for the fleet and the alerts screen: the fleet's every
+// line is one printer, and the alerts screen groups the whole farm by what wants a
+// person. The alerts screen is there because the two things it is for arrive as
 // durable frames about one printer — an issue list that grows a dialog, and a record
 // that says the session ended — and a screen somebody is looking at that still said
 // "nothing needs you" after a machine stopped and asked for help would be worse than
-// no screen at all.
-//
-// Every other screen is a moment somebody asked for — a stop confirmation, the
-// prints that ended, the people list, the help — and is not redrawn from a
-// reading. A card whose printer has left the farm is redrawn too: it is a card of
-// something that is no longer there, and the screen for that is the one the bot
-// already has for a button from Tuesday.
+// no screen at all. A console on any other screen is a moment somebody asked for and
+// is not redrawn; and when it is redrawn, the board skips the edit if the picture did
+// not move, which is what keeps a command's answer off a printer's clock.
 func shows(view store.View, deviceIDs []string) bool {
-	switch view.Screen {
-	case store.ScreenCard:
+	if view.Device != "" {
+		if view.Screen != store.ScreenCard && view.Screen != store.ScreenGone {
+			return false
+		}
+
 		for _, id := range deviceIDs {
 			if view.Device == id {
 				return true
 			}
 		}
+
+		return false
+	}
+
+	switch view.Screen {
 	case store.ScreenFleet, store.ScreenAlerts:
 		return true
 	}
@@ -226,9 +270,9 @@ func shows(view store.View, deviceIDs []string) bool {
 	return false
 }
 
-// Run paints the chats that are due until ctx ends.
+// Run paints the messages that are due until ctx ends.
 //
-// It takes one chat at a time and never waits on the edit: the builder is handed
+// It takes one message at a time and never waits on the edit: the builder is handed
 // to the send queue, which owns the waiting and the per-chat interval. A slow
 // Telegram is a slow queue, not a stalled repainter.
 func (r *Repainter) Run(ctx context.Context) {
@@ -277,8 +321,8 @@ func (r *Repainter) Run(ctx context.Context) {
 // ends. It is the telemetry lane reaching the board.
 //
 // The first comparison after the fleet has been read is a baseline and marks
-// everything: a board that was open when the process restarted is showing what it
-// showed before, and one repaint per open chat is the cheapest repair there is —
+// everything: a message that was open when the process restarted is showing what it
+// showed before, and one repaint per open message is the cheapest repair there is —
 // and the board skips it entirely when the screen is unchanged.
 func (r *Repainter) Follow(ctx context.Context) {
 	if r == nil {
@@ -345,7 +389,7 @@ func (r *Repainter) scanOnce() []string {
 	}
 
 	if r.baselined {
-		// A printer that is not in this reading has left the farm. Its card is
+		// A printer that is not in this reading has left the farm. Its message is
 		// one of a machine that is gone, and that is a change too.
 		for id := range r.known {
 			if _, still := next[id]; !still {
@@ -413,29 +457,29 @@ func (r *Repainter) recall() Recall {
 	return recallOf(r.store.Doc())
 }
 
-// paintDue paints every chat that is due at one moment, and answers how many it
+// paintDue paints every message that is due at one moment, and answers how many it
 // took. It is what Run calls, and it is separate so a test can paint without a
 // clock.
 func (r *Repainter) paintDue(now time.Time) int {
 	painted := 0
 
 	for {
-		chatID, ok := r.take(now)
+		key, ok := r.take(now)
 		if !ok {
 			return painted
 		}
 
 		// A chat this bot no longer speaks in is left alone: a removal drops the
-		// chat, and a screen it left behind must not keep being rewritten for somebody
-		// who is no longer admitted.
-		if r.store != nil && !r.store.Doc().SpeaksIn(chatID) {
+		// chat, and a message it left behind must not keep being rewritten for
+		// somebody who is no longer admitted.
+		if r.store != nil && !r.store.Doc().SpeaksIn(key.chat) {
 			continue
 		}
 
-		if err := r.board.Paint(chatID, func(ctx context.Context) (Page, error) {
-			return r.page(ctx, chatID)
+		if err := r.board.Paint(key.chat, key.device, func(ctx context.Context) (Page, error) {
+			return r.page(ctx, key)
 		}); err != nil {
-			r.logf("the board in chat %d could not be repainted: %v", chatID, err)
+			r.logf("the message for chat %d and %s could not be repainted: %v", key.chat, describe(key.device), err)
 		}
 
 		r.mu.Lock()
@@ -446,32 +490,32 @@ func (r *Repainter) paintDue(now time.Time) int {
 	}
 }
 
-// take answers one chat whose screen has changed since it was last painted and may
-// be painted now, and records that it has been taken. A mark that arrives while
-// that paint is running is a newer generation and earns the next one.
-func (r *Repainter) take(now time.Time) (int64, bool) {
+// take answers one message whose screen has changed since it was last painted and may
+// be painted now, and records that it has been taken. A mark that arrives while that
+// paint is running is a newer generation and earns the next one.
+func (r *Repainter) take(now time.Time) (paintKey, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	for chatID, generation := range r.dirty {
-		if generation <= r.painted[chatID] {
+	for key, generation := range r.dirty {
+		if generation <= r.painted[key] {
 			continue
 		}
 
-		if now.Before(r.at[chatID].Add(r.interval)) {
+		if now.Before(r.at[key].Add(r.interval)) {
 			continue
 		}
 
-		r.painted[chatID] = generation
-		r.at[chatID] = now
+		r.painted[key] = generation
+		r.at[key] = now
 
-		return chatID, true
+		return key, true
 	}
 
-	return 0, false
+	return paintKey{}, false
 }
 
-// nextWait answers how long until the next chat may be painted, and zero when
+// nextWait answers how long until the next message may be painted, and zero when
 // nothing is waiting: a mark is the only thing that can wake it then.
 func (r *Repainter) nextWait(now time.Time) time.Duration {
 	r.mu.Lock()
@@ -479,12 +523,12 @@ func (r *Repainter) nextWait(now time.Time) time.Duration {
 
 	var wait time.Duration
 
-	for chatID, generation := range r.dirty {
-		if generation <= r.painted[chatID] {
+	for key, generation := range r.dirty {
+		if generation <= r.painted[key] {
 			continue
 		}
 
-		ready := r.at[chatID].Add(r.interval)
+		ready := r.at[key].Add(r.interval)
 		if !now.Before(ready) {
 			return 0
 		}
@@ -509,14 +553,18 @@ func (r *Repainter) Repaints() int {
 	return r.repaints
 }
 
-// page builds the screen one chat is already on, from the readings as they stand.
+// page builds the screen one message is already on, from the readings as they stand.
 //
 // It runs on the send queue's goroutine, so the record read a card needs happens
-// there. A printer that has left the farm is the screen the bot already has for a
-// button from Tuesday. A chat on any other screen is nothing to paint, and a fleet
-// nobody has read yet is not a fleet that has gone: both answer ErrNoPaint.
-func (r *Repainter) page(ctx context.Context, chatID int64) (Page, error) {
-	held, known := r.board.View(chatID)
+// there. A console is only redrawn when it is showing the fleet or the alerts, which
+// are the two screens made of a reading; anything else somebody asked for is left
+// alone. A printer's message is redrawn as its card, unless it is showing a
+// confirmation or a sentence an answer left behind, which is a moment a person is
+// reading. A printer that has left the farm is the page the bot already has for a
+// button from Tuesday, and a fleet nobody has read yet is not a fleet that has gone:
+// both answer as they should.
+func (r *Repainter) page(ctx context.Context, key paintKey) (Page, error) {
+	held, known := r.board.View(key.chat, key.device)
 	if !known || held.MessageID == 0 || held.Screen == "" {
 		return Page{}, ErrNoPaint
 	}
@@ -526,32 +574,45 @@ func (r *Repainter) page(ctx context.Context, chatID int64) (Page, error) {
 		return Page{}, ErrNoPaint
 	}
 
+	if key.device == "" {
+		return r.console(held, snapshots)
+	}
+
 	switch held.Screen {
-	case store.ScreenCard:
-		snapshot, seen := find(held.Device, snapshots)
-		if !seen {
-			return gonePage(r.farmName), nil
-		}
+	case store.ScreenCard, store.ScreenGone:
+	default:
+		return Page{}, ErrNoPaint
+	}
 
-		device, err := r.farm.Record(ctx, snapshot.ID)
-		if err != nil {
-			return Page{}, fmt.Errorf("read printer %s: %w", snapshot.ID, err)
-		}
+	snapshot, seen := find(key.device, snapshots)
+	if !seen {
+		return gonePage(r.farmName, key.device), nil
+	}
 
-		controls := Controls{}
-		if r.control != nil {
-			controls = r.control.Of(ctx, snapshot.ID)
-		}
+	device, err := r.farm.Record(ctx, snapshot.ID)
+	if err != nil {
+		return Page{}, fmt.Errorf("read printer %s: %w", snapshot.ID, err)
+	}
 
-		at := r.now()
+	controls := Controls{}
+	if r.control != nil {
+		controls = r.control.Of(ctx, snapshot.ID)
+	}
 
-		facts := Facts{}
-		if r.outstanding != nil {
-			facts = r.outstanding.Facts(snapshot, at)
-		}
+	at := r.now()
 
-		return CardPage(snapshot, device, r.guard, controls, at, r.recall(), facts), nil
+	facts := Facts{}
+	if r.outstanding != nil {
+		facts = r.outstanding.Facts(snapshot, at)
+	}
 
+	return CardPage(snapshot, device, r.guard, controls, at, r.recall(), facts), nil
+}
+
+// console builds the screen the chat's console is showing, for the two screens that
+// are redrawn from a reading.
+func (r *Repainter) console(held store.View, snapshots []printer.Snapshot) (Page, error) {
+	switch held.Screen {
 	case store.ScreenFleet:
 		return FleetPage(r.farmName, snapshots, r.now(), r.recall()), nil
 
@@ -561,8 +622,8 @@ func (r *Repainter) page(ctx context.Context, chatID int64) (Page, error) {
 			doc = r.store.Doc()
 		}
 
-		return AlertsPage(r.farmName, snapshots, doc.Volume(chatID),
-			func(deviceID string) bool { return doc.Muted(chatID, deviceID) }), nil
+		return AlertsPage(r.farmName, snapshots, doc.Volume(held.ChatID),
+			func(deviceID string) bool { return doc.Muted(held.ChatID, deviceID) }), nil
 	}
 
 	return Page{}, ErrNoPaint

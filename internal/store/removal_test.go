@@ -71,11 +71,11 @@ func TestRemovingAPersonTakesTheirChatAndWhatsWaitingForIt(t *testing.T) {
 		t.Fatalf("the staff group was dropped along with the person")
 	}
 
-	if _, held := doc.ViewFor(9); held {
+	if _, held := doc.ViewFor(9, ""); held {
 		t.Fatalf("the removed person's screen is still held")
 	}
 
-	if _, held := doc.ViewFor(-100); !held {
+	if _, held := doc.ViewFor(-100, ""); !held {
 		t.Fatalf("the group's screen was dropped along with the person")
 	}
 
@@ -158,7 +158,7 @@ func TestPruneRemovedDropsWhatAnOlderReleaseLeft(t *testing.T) {
 		t.Fatalf("the removed person's chat survived the prune")
 	}
 
-	if _, held := doc.ViewFor(9); held {
+	if _, held := doc.ViewFor(9, ""); held {
 		t.Fatalf("the removed person's screen survived the prune")
 	}
 

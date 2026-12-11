@@ -268,3 +268,39 @@ line for a print that ended with no outcome — which was covered by `outcome`.
 | `Reset` is an admin's key and takes the same operate grant as every other verb | it gives up the print on the bed, and a member already has Stop for that; the grant question is the platform's and is asked the same way | `TestANonAdminCannotResetAPrinter`, `TestAPrinterThisModuleMayNotOperateIsNotOfferedAReset` |
 | the wait line and the Reset key are part of what a repaint compares, not only of what a card draws | a wedged printer publishes nothing that changes, so a card open on it would never redraw to offer the way out | `TestAnOutstandingCommandIsDrawnOnTheCardUntilTheWordMoves` (the line survives three repaints and is gone on the one after the word moved) |
 
+
+## 0.3.0 — one console, one live message per printer, and a pin
+
+The route table is unchanged: `api.go` still registers 7 operations over 5 paths, and
+`openapi.json` declares the same 5 paths and 7 operations, so the inventory at the top of this
+document still holds. What changed is the Telegram side, which no route describes.
+
+| what | why | held by |
+|---|---|---|
+| a chat holds one console message and one message per printer, and every screen is an edit of one of them | a screen that was posted and deleted left the history growing on its own, and a replaced screen older than 48 hours could not be deleted, so its buttons stayed live under stale text | `TestAConsoleThatWasNeverPostedIsPostedOnce`, `TestAPrintersMessageIsOnePerPrinter`, `TestAFullLifecycleIsOneMessagePerPrinterAndOneConsole` (proved to bite: with the edit path disabled it reports "5 messages were posted over a whole lifecycle, want 2") |
+| a printer's message is pinned once, when it is posted, and the console never is | the cards are what a person watches, and a second pinned thing at the top of the chat would compete with them | `TestThePinnedMessageIsThePrintersOwn`, `TestAPrintersMessageIsPinnedOnceHoweverOftenItMoves` (proved to bite: with a pin added to the edit path it reports "the pins were [2 1 2 1 2 1 2], want one") |
+| a refused pin is one log line and never a failed paint | Telegram refuses a pin in a chat where the bot may not manage pinned messages, and the card is the thing the chat came for | `TestARefusedPinDoesNotBreakTheCard` |
+| a notification is a line inside that printer's message, written down before it is drawn and dropped after the edit returns | the operator chose one message per printer over a message per event, and accepted that Telegram does not notify for an edit | `TestANotificationEditsThePrintersMessageAndSendsNothing`, `TestAFinishedPrintIsALineInThePrintersMessage`, `TestALineThatNeverReachedAMessageSurvivesTheProcessThatQueuedIt` |
+| the line goes by itself when its window passes, with no restart | five minutes of news in a card read an hour later is clutter | `TestTheLineGoesWhenItsWindowPasses` (proved to bite: with the expiry dropped it reports "the line is still on the message after its window") |
+| a change to one printer repaints that printer's message and no other | a chat holding several cards would otherwise spend its edits on pictures that did not move | `TestTwoPrintersGetTwoMessagesAndEachIsEditedForItsOwn` (proved to bite: with every message marked for any printer it reports "one printer changing painted 2 messages, want 1") |
+| a command touches no printer's message, and a printer's change touches no console screen that is not made of a reading | the console is where commands are answered; the fleet and the alerts are the two screens that are a reading | `TestACommandEditsTheConsoleAndAPrinterChangeDoesNot` |
+| a press is answered in the message it came from, including the page for a printer that has left the farm | a person who pressed a key under a card is looking at that card | `TestAPressOnTheCardsMessageDrawsThere`, `TestAPressOnACardWhosePrinterHasGoneDrawsInThatMessage` |
+| a message somebody deleted is posted once more and its new id is remembered | the alternative is a module editing a message that is not there for the rest of a print | `TestADeletedCardIsRepostedOnceAndRemembered` |
+| the store is schema version 5, with several views per chat keyed by chat and device, and every id survives a reopen | a restart must repaint the same messages rather than post a second set for ever | `TestAChatWithManyViewsKeepsEveryIdAcrossAReopen`, `TestAVersionFourDocumentIsUpgraded` |
+
+### The egress line
+
+The host the module talks to has not changed: `api.telegram.org:443`, outbound, no webhook, no
+listening port. The `why:` line was rewritten to say what the module actually does there now — it
+edits the console and each printer's message and pins each printer's message once — and it is 182
+characters, inside the 200-character ceiling. `sends:` is unchanged and still inside its 300:
+pinning carries a message id the module already holds, and nothing about a printer travels in an
+edit that did not travel in a send. `python3 manifest-ceilings.py module.yaml` answers
+`manifest prose within its ceilings`.
+
+### Not covered here
+
+- Nothing has been run against a live bot or a live instance in this release either; every claim
+  above rests on the harness, the fakes and the `httptest` server in `internal/telegram`.
+- The pin is declared by host and port, which is what the manifest can express; a reviewer looking
+  for `pinChatMessage` by name will not find it in `sends:`, because no printer data is in it.

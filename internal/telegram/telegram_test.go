@@ -163,10 +163,13 @@ func TestAChatHoldsOnePendingRepaint(t *testing.T) {
 	sink := &counter{}
 	queue := telegram.NewQueue(sink, telegram.QueueOptions{Capacity: 64, Interval: time.Millisecond, Logf: t.Logf})
 
-	ran := 0
+	// Which job ran is written on the queue's goroutine and read here, so it is an
+	// atomic and not an int: the race detector is a check this repository runs, and a
+	// test that fails it hides the race it was written about.
+	var ran atomic.Int32
 
-	older := func(context.Context) (telegram.Message, error) { ran = 1; return telegram.Message{}, nil }
-	newer := func(context.Context) (telegram.Message, error) { ran = 2; return telegram.Message{}, nil }
+	older := func(context.Context) (telegram.Message, error) { ran.Store(1); return telegram.Message{}, nil }
+	newer := func(context.Context) (telegram.Message, error) { ran.Store(2); return telegram.Message{}, nil }
 
 	if err := queue.EnqueueCoalesced(1, "board", older); err != nil {
 		t.Fatalf("the first repaint was refused: %v", err)
@@ -186,12 +189,12 @@ func TestAChatHoldsOnePendingRepaint(t *testing.T) {
 	go queue.Run(ctx)
 
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && ran == 0 {
+	for time.Now().Before(deadline) && ran.Load() == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	if ran != 2 {
-		t.Fatalf("the repaint that ran was %d, want the newer one (2)", ran)
+	if got := ran.Load(); got != 2 {
+		t.Fatalf("the repaint that ran was %d, want the newer one (2)", got)
 	}
 }
 

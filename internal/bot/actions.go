@@ -146,7 +146,12 @@ func (c *Chat) ask(code, verb string) error {
 	return c.Paint(func(ctx context.Context) (Page, error) {
 		snapshot, known := Resolve(code, c.Farm.Snapshots())
 		if !known {
-			return gonePage(c.FarmName), nil
+			// The code names no printer this module can see, so the page cannot be
+			// posted to a printer the code named. The message the press arrived on
+			// still knows which machine it is about, and that is where a person is
+			// looking: the confirmation becomes the sentence in the same message
+			// rather than appearing in the console under it.
+			return gonePage(c.FarmName, c.device()), nil
 		}
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
@@ -272,7 +277,10 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 		if !seen {
 			c.ForgetNonce(nonce)
 
-			return gonePage(c.FarmName), nil
+			// The nonce still names the printer, even though the fleet no longer
+			// does, so the sentence goes in that printer's message: the person
+			// pressed a key under a card, and the answer belongs under it.
+			return gonePage(c.FarmName, confirmation.DeviceID), nil
 		}
 
 		device, err := c.Farm.Record(ctx, snapshot.ID)
@@ -385,27 +393,29 @@ func (c *Chat) ConfirmVerb(nonce string) error {
 
 // staleStop paints the card again with the sentence about a refused
 // confirmation, and falls back to a plain page when the printer cannot be read.
+//
+// The printer is the one whose message the confirmation was pressed on, read from the
+// message itself rather than from a note in memory: a card that has been reposted
+// since the confirmation was drawn still knows which machine it is about, and a
+// restart no longer costs the person the way back to it.
 func (c *Chat) staleStop(ctx context.Context, note string) (Page, error) {
-	if c.Board == nil {
-		return Page{Screen: store.ScreenFleet, Text: note}, nil
-	}
+	device := c.device()
 
-	held, known := c.Board.View(c.ChatID)
-	if !known || held.Device == "" {
+	if c.Board == nil || device == "" {
 		return Page{Screen: store.ScreenFleet, Text: note, Keys: keyboard([]telegram.InlineKeyboardButton{back("fl", "")})}, nil
 	}
 
-	snapshot, seen := find(held.Device, c.Farm.Snapshots())
+	snapshot, seen := find(device, c.Farm.Snapshots())
 	if !seen {
-		return gonePage(c.FarmName), nil
+		return gonePage(c.FarmName, device), nil
 	}
 
-	device, err := c.Farm.Record(ctx, snapshot.ID)
+	record, err := c.Farm.Record(ctx, snapshot.ID)
 	if err != nil {
 		return Page{Screen: store.ScreenFleet, Text: note, Keys: keyboard([]telegram.InlineKeyboardButton{back("fl", "")})}, nil
 	}
 
-	return c.cardWithNote(ctx, snapshot, device, c.permission(ctx, snapshot.ID), note), nil
+	return c.cardWithNote(ctx, snapshot, record, c.permission(ctx, snapshot.ID), note), nil
 }
 
 // ForgetNonce drops one confirmation, used or refused.
@@ -488,12 +498,17 @@ func (c *Chat) facts(snapshot printer.Snapshot) Facts {
 }
 
 // gonePage is what a button for a printer that has left the farm answers with.
-func gonePage(farmName string) Page {
+//
+// It is drawn in that printer's own message rather than in the console, because that
+// is where the person was looking when they pressed: the card has become a card of a
+// machine that is no longer there, and the message stays where it was, saying so.
+func gonePage(farmName, deviceID string) Page {
 	return Page{
-		Screen: store.ScreenFleet,
+		Screen: store.ScreenGone,
 		Text: farmName + " — that printer is not one I can see any more.\n\n" +
 			"Nothing was sent. The fleet below is what this module may see now.",
-		Keys: keyboard([]telegram.InlineKeyboardButton{btn("‹ Fleet", "fl")}),
+		Keys:   keyboard([]telegram.InlineKeyboardButton{btn("‹ Fleet", "fl")}),
+		Device: deviceID,
 	}
 }
 

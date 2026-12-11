@@ -12,9 +12,10 @@ Written 2026-11-27.
 
 A **Prusa Connect service module** that puts a printer farm in a Telegram group. The module is one Go
 process running inside the Connect container as a child of PID 1. It reads the printers the module was
-granted, follows the platform's durable print events, and drives one Telegram bot: a farm board the whole
-chat shares, a card per printer with pause/resume/stop, and notifications when a print starts, ends or
-needs a person. It is not published to the marketplace and is not installed on any instance.
+granted, follows the platform's durable print events, and drives one Telegram bot: a console the whole
+chat shares, a live message per printer with pause/resume/stop, and a line above a printer's message
+when a print starts, ends or needs a person. It is not published to the marketplace and is not
+installed on any instance.
 
 ## 2. Where the work is
 
@@ -65,10 +66,11 @@ docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -e GOCACHE=/tmp/gocache -e
 - **The menu.** `/start` is both doors: an allowed person gets `[Fleet] [Jobs] [Alerts] [People] [Help]`
   as buttons; a stranger gets the join request.
 - **The fleet and the card.** `/fleet` lists every printer with state, percent, time left, or
-  `not reporting` and how long. Each printer's name is a button that opens its card, which shows file,
-  material, percent, remaining time, temperatures and z, and offers the controls the guard accepts:
-  `Pause` while printing, `Resume` while paused, `Stop`, `⟳ Refresh`. Every screen is an edit of one
-  message per chat.
+  `not reporting` and how long. Each printer's name is a button that opens its card in a message of
+  its own — posted once, pinned, and edited from then on — showing file, material, percent, remaining
+  time, temperatures and z, and offering the controls the guard accepts: `Pause` while printing,
+  `Resume` while paused, `Stop`, `⟳ Refresh`. A command is answered by editing the chat's one
+  console message; a printer's screen by editing that printer's message (see `docs/messages.md`).
 - **Stop.** A confirmation in place naming percent done, time left and the material, with a nonce that
   dies in 60 s and is bound to the chat and the print. Every refusal path is logged with which check
   failed.
@@ -77,13 +79,17 @@ docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -e GOCACHE=/tmp/gocache -e
   underneath; it repaints itself when either changes. `/people` names people by Telegram's own
   profile (name, `@handle`, then the role on the end), learned from their next update or one
   `getChat`, so no row prints "the first admin" or a bare role word.
-- **Notifications.** Separate messages for a print starting, a print ending (finished / failed /
-  cancelled / *I don't know how it ended*), and a printer that needs a person (`awaiting_operator`,
-  repeated at most every 10 minutes). Each carries `[Card]` and `[Mute this printer]`. Per-chat volume
-  is everything / errors only / off; per-printer mute.
-- **The store.** One JSON document, schema version 2, written temp-file-and-rename at 0600, refusing a
-  newer schema by name, with a v1→v2 upgrade that keeps chats and drops the pairing code. Every mutating
-  route re-asks the host who is calling and follows through to the file write.
+- **Notifications.** A print starting, a print ending (finished / failed / cancelled / *I don't know how
+  it ended*) and a printer that needs a person (`awaiting_operator`, repeated at most every 10
+  minutes) are a line held above that printer's card for five minutes, never a message of their own.
+  Telegram does not notify for an edit, so a print does not buzz a phone; that is the operator's
+  decision and it is stated in the changelog. Per-chat volume is everything / errors only / off;
+  per-printer mute.
+- **The store.** One JSON document, schema version 5, written temp-file-and-rename at 0600, refusing a
+  newer schema by name, with an upgrade ladder from v1 that keeps every chat, and a v4→v5 step that
+  empties the outbox because a 0.2.x row names no printer. A chat holds several views — one console,
+  one per printer — keyed by chat and device. Every mutating route re-asks the host who is calling and
+  follows through to the file write.
 - **The routes.** `GET /status`, `GET`/`POST /people`, `DELETE /people/{id}`, `GET`/`POST /chats`,
   `DELETE /chats/{id}`, all documented in `openapi.json` and held to the route table by a test.
 
@@ -115,8 +121,10 @@ docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -e GOCACHE=/tmp/gocache -e
    the store.
 3. Identity is the numeric Telegram user id. Never a username.
 4. `/start` is both the door and the menu.
-5. Notifications are separate messages, never edits; never progress; never a printer that merely went
-   quiet.
+5. A notification is a line held inside the printer's message, never a message of its own; never
+   progress; a printer that merely went quiet is a line and not an alert. Telegram buzzes for a message
+   and not for an edit, so a print does not ring a phone — accepted deliberately, and the trade to
+   reopen if the operator ever wants the buzz back.
 6. Stop is destructive and lives behind an in-place confirmation with a 60 s nonce bound to the chat and
    the print, and the verb is re-checked against live state before it is sent.
 7. Snapshots are out of this build.
@@ -151,6 +159,8 @@ Measured on the reference instance on 2026-11-27 (read-only):
 ## 9. Where to read more
 
 - `README.md` — the operator's side: what it does, how to install it, what it deliberately does not do.
+- `docs/messages.md` — the message model: one console plus one live message per printer, who paints
+  which message, the line above a card, the pin, and what a deleted message costs.
 - `AGENTS.md` — the contract for an agent working here: what the code is for, the platform facts that
   shape it, the decisions already taken, and the mistakes already paid for.
 - `internal/bot/guard.go` — why the state table is data and where it came from.

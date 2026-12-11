@@ -1,5 +1,5 @@
 // Package bot is the conversation: who may talk to the bot, what a command is,
-// what a button does, and the one message each chat holds.
+// what a button does, and the messages a chat holds.
 //
 // # Two roles, and no more
 //
@@ -12,12 +12,16 @@
 // username changes and is not unique over time, so authorising on one is a door
 // that opens for whoever takes the name.
 //
-// # One message per chat
+// # One console, one message per printer
 //
-// Every screen — the fleet, a printer's card, a stop confirmation, the people
-// list — is an edit of one message per chat, whose id lives in the module's own
-// store. Nothing accumulates: the chat history stays a log of notifications, and
-// "back" is a button rather than scrolling.
+// Every screen is an edit of a message that already exists. A command — /start, the
+// fleet, the prints that ended, the alerts, the people, the help — is answered in the
+// chat's console, which was posted once and is edited for ever. A printer's card lives
+// in that printer's own message, posted the first time the chat saw the printer,
+// pinned so it stays at the top, and edited from then on as the machine moves. What
+// happened to a printer is a line held above its card for a few minutes, not a message
+// of its own. So the chat's history stops growing on its own, and "back" is a button
+// rather than scrolling.
 //
 // # The guard is read, not encoded
 //
@@ -110,6 +114,9 @@ type Sender interface {
 	AnswerCallbackQuery(ctx context.Context, params telegram.AnswerCallbackQueryParams) error
 	DeleteMessage(ctx context.Context, chatID, messageID int64) error
 	ClearButtons(ctx context.Context, chatID, messageID int64) error
+	// PinMessage holds one message at the top of its chat. A refusal is not a
+	// failure of the paint: the module logs it once and carries on.
+	PinMessage(ctx context.Context, chatID, messageID int64) error
 }
 
 // Chat is one message being answered: what was said, where, by whom, and
@@ -190,28 +197,45 @@ func (c *Chat) Say(text string) error {
 // Sayf is Say with a format.
 func (c *Chat) Sayf(format string, args ...any) error { return c.Say(fmt.Sprintf(format, args...)) }
 
-// Paint answers with one screen, where the person is looking.
+// Paint answers with one screen, in the message it belongs to.
 //
-// When the message that asked is the screen this chat already holds, the answer is an
-// edit of it: that is a button press on a board the person has open in front of them.
-// Otherwise — a command typed into the chat, or a button on a screen that has since
-// been replaced — the answer is a new message.
+// A screen about a printer — its card, a confirmation of a verb on it, the sentence a
+// deleted card leaves behind — is drawn in that printer's own message, which is
+// pinned at the top of the chat and edited for ever. Every other screen, and every
+// command typed with a slash, is drawn in the chat's console. The screen decides that,
+// not the message the press arrived on: a card names its printer, and this only tells
+// the board which message it is about to touch so that two painters do not queue
+// behind each other for no reason.
 //
-// The rule is not decoration. Every screen edits the one message the chat holds, and
-// that message was posted once and then stays put: a week of announcements later, a
-// typed command edited a message far above the conversation, the person saw only the
-// button's acknowledgement, and six working commands looked like six broken ones.
+// A press on an old message — one from a release before the chat held a console —
+// therefore edits the console rather than the message whose button was pressed. That
+// is the one visible cost of one message per purpose, and it is the same cost the
+// chat already paid for a press on a screen that had been replaced.
 func (c *Chat) Paint(build Builder) error {
 	if c.Board == nil {
 		return fmt.Errorf("bot: this handler has no board to paint")
 	}
 
-	held, known := c.Board.View(c.ChatID)
-	if known && held.MessageID != 0 && held.MessageID == c.MessageID {
-		return c.Board.Paint(c.ChatID, build)
+	return c.Board.Paint(c.ChatID, c.device(), build)
+}
+
+// device answers which printer's message this press came from, and empty for the
+// console or for a command typed into the chat.
+//
+// It is read from the store by the message id the press carries, which is the only
+// thing about a press that says which of a chat's messages it was on: the callback
+// payload names a printer, and a message already knows which printer it is about.
+func (c *Chat) device() string {
+	if c.Board == nil || c.MessageID == 0 {
+		return ""
 	}
 
-	return c.Board.PaintFresh(c.ChatID, build)
+	held, known := c.Board.ViewForMessage(c.ChatID, c.MessageID)
+	if !known {
+		return ""
+	}
+
+	return held.Device
 }
 
 // permission is whether this module may operate one printer, as a screen needs

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nothingmn/telegram-printer-farm/internal/events"
 	"github.com/nothingmn/telegram-printer-farm/internal/faults"
+	"github.com/nothingmn/telegram-printer-farm/internal/notify"
 	"github.com/nothingmn/telegram-printer-farm/internal/printer"
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
@@ -20,9 +21,11 @@ import (
 // Page is one screen: what it says, what it offers, and which printer or person
 // it is about.
 //
-// A screen is never posted twice. Its fields are what the board remembers when
-// it edits this chat's one message, so a Refresh redraws the screen that is
-// already there rather than starting over.
+// A screen is never posted twice. Its fields are what the board remembers when it
+// edits the message this screen belongs in, so a Refresh redraws the screen that is
+// already there rather than starting over. Device is the one field that also decides
+// where the screen lands: a page naming a printer is drawn in that printer's own
+// message, and a page naming none is drawn in the chat's console.
 type Page struct {
 	// Screen is the word the store keeps for what this message draws.
 	Screen string
@@ -448,6 +451,14 @@ func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, 
 	}
 
 	rows := make([][]telegram.InlineKeyboardButton, 0, 3)
+
+	// The machine's own buttons come first when it is asking something, because they
+	// are the answer to the one thing on this card that is waiting for a person. They
+	// are the same keys a press answers against, drawn from the same reading, so the
+	// label a person presses is the label the confirmation is checked against.
+	if snapshot.Dialogue.AsksAnything() {
+		rows = append(rows, notify.DialogKeys(Code(snapshot.ID), snapshot.Dialogue.Buttons)...)
+	}
 
 	if controls.Offers() {
 		rows = append(rows, cardActions(snapshot, device, guard, facts))

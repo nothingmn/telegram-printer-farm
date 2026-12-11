@@ -1,7 +1,6 @@
 package notify_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -148,7 +147,7 @@ func TestASecondStartOfTheSameFileIsSilent(t *testing.T) {
 		t.Fatalf("%d messages for one print starting twice, want 1: %+v", len(messages), messages)
 	}
 
-	if written.find(`started "dragon.gcode"; nothing is announced because the printer is already reported as running it`) < 0 {
+	if written.find(`started "dragon.gcode"; nothing is said because the printer is already reported as running it`) < 0 {
 		t.Fatalf("the second start was not logged as the same print still going: %v", written.all())
 	}
 }
@@ -172,7 +171,7 @@ func TestAStartOfAnotherFileMomentsLaterIsThePointerFlapping(t *testing.T) {
 		t.Fatalf("%d messages for a pointer flap, want the first start alone: %+v", len(messages), messages)
 	}
 
-	if written.find(`started "owl.gcode"; nothing is announced because the previous start was moments ago`) < 0 {
+	if written.find(`started "owl.gcode"; nothing is said because the previous start was moments ago`) < 0 {
 		t.Fatalf("the flap was not logged: %v", written.all())
 	}
 
@@ -306,68 +305,109 @@ func TestARestartForgetsTheInterruption(t *testing.T) {
 	}
 }
 
-// TestANeedsYouMessageCarriesThatDialogsButtons is the addition the operator asked
-// for: the sheet question and the filament question each bring their own buttons
-// because they are read from the live dialog, not because a table names them.
-func TestANeedsYouMessageCarriesThatDialogsButtons(t *testing.T) {
+// TestANeedsYouLineIsOneForThatPrinterAndItsQuestion: two different questions on one
+// printer are two lines, a repeat window apart, and each names the machine's own code.
+//
+// The keys a person presses are the card's now, drawn by the printer's own message from
+// the same reading, so this test is about the sentence and nothing else.
+func TestANeedsYouLineIsOneForThatPrinterAndItsQuestion(t *testing.T) {
 	tick := &clock{at: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
 
 	held := &poster{}
-	bot := notifier(held, notify.Options{Now: tick.now})
+	notified := notifier(held, notify.Options{Now: tick.now})
 
-	bot.Announce(needsYou("13805", "Change", "Ok", "Abort"))
+	notified.Announce(needsYou("13805", "Change", "Ok", "Abort"))
 
 	// One printer, one dialog at a time: the second frame is a different question
 	// after the first was answered, which is a repeat window's width later.
 	tick.at = tick.at.Add(notify.AttentionRepeat)
 
-	bot.Announce(needsYou("13109", "Retry", "Ignore", "Abort"))
+	notified.Announce(needsYou("13109", "Retry", "Ignore", "Abort"))
 
 	messages := held.messages()
 	if len(messages) != 2 {
-		t.Fatalf("%d messages for two questions, want 2", len(messages))
+		t.Fatalf("%d lines for two questions, want 2", len(messages))
 	}
 
-	wants := [][]string{
-		{"Change", "Ok", "Abort"},
-		{"Retry", "Ignore", "Abort"},
-	}
-
-	for index, want := range wants {
-		keys := messages[index].markup
-		if keys == nil || len(keys.InlineKeyboard) == 0 {
-			t.Fatalf("message %d carries no buttons", index)
+	for index, code := range []string{"13805", "13109"} {
+		if messages[index].device != "abc" {
+			t.Fatalf("line %d was written for printer %q, want abc", index, messages[index].device)
 		}
 
-		row := keys.InlineKeyboard[0]
-		if len(row) != len(want) {
-			t.Fatalf("message %d carries %d buttons, want %d", index, len(row), len(want))
-		}
-
-		for place, label := range want {
-			if row[place].Text != label {
-				t.Fatalf("message %d, button %d reads %q, want %q", index, place, row[place].Text, label)
-			}
-
-			wantData := fmt.Sprintf("dq:ab12cd34:%d", place)
-			if row[place].CallbackData != wantData {
-				t.Fatalf("message %d, button %d carries %q, want %q", index, place, row[place].CallbackData, wantData)
-			}
+		if !strings.Contains(messages[index].text, code) {
+			t.Fatalf("line %d reads %q and does not name the question", index, messages[index].text)
 		}
 	}
 }
 
-// TestANeedsYouMessageTakesItsButtonsFromTheMachineWhenTheEventHasNone is the second
-// half of the operator's report: the needs-you message arrived with the dialog's code
-// and no buttons at all, because this host's `issues.changed` carries the code alone.
-// The buttons are in the state tree, which is what DialogLabels reads, and they come
-// out in the machine's order with the payloads a press already understands.
-func TestANeedsYouMessageTakesItsButtonsFromTheMachineWhenTheEventHasNone(t *testing.T) {
+// TestTheMachinesButtonsAreOnePayloadEach is what a key carries and what it does not:
+// the index travels, the label does. A machine's label is not bounded and callback_data
+// is 64 bytes, so a long label costs the key nothing and a dialog of six is dealt out
+// three to a row.
+func TestTheMachinesButtonsAreOnePayloadEach(t *testing.T) {
+	long := strings.Repeat("This label is a whole sentence on the machine's screen ", 4)
+
+	rows := notify.DialogKeys("ab12cd34", []string{"Retry", "", "Abort", long, "Ignore", "Change"})
+
+	// Six labels are sent, one of them empty: five keys, three to the first row and two
+	// to the second.
+	if len(rows) != 2 {
+		t.Fatalf("five labels came out in %d rows: %+v", len(rows), rows)
+	}
+
+	if len(rows[0]) != 3 || len(rows[1]) != 2 {
+		t.Fatalf("the keys are dealt out as %d then %d, want 3 then 2", len(rows[0]), len(rows[1]))
+	}
+
+	seen := 0
+
+	for _, row := range rows {
+		if len(row) > notify.DialogPerRow {
+			t.Fatalf("a row of %d keys is wider than a phone: %+v", len(row), row)
+		}
+
+		for _, key := range row {
+			if len(key.CallbackData) > 64 {
+				t.Fatalf("a key carries %d bytes of callback data in %q", len(key.CallbackData), key.CallbackData)
+			}
+
+			// Telegram counts a key's label in characters and not in bytes, and the
+			// ellipsis an elided one ends with is three bytes.
+			if runes := []rune(key.Text); len(runes) > 64 {
+				t.Fatalf("a key reads %d characters: %q", len(runes), key.Text)
+			}
+
+			if strings.HasPrefix(key.CallbackData, "dq:") {
+				seen++
+			}
+		}
+	}
+
+	if seen != 5 {
+		t.Fatalf("%d of the five labels came out as dialog keys", seen)
+	}
+
+	// The empty label is skipped and the labels after it keep their own place, because
+	// the place is what a press carries.
+	for place, want := range []string{"dq:ab12cd34:0", "dq:ab12cd34:2", "dq:ab12cd34:3", "dq:ab12cd34:4", "dq:ab12cd34:5"} {
+		held := append(rows[0], rows[1]...)
+		if held[place].CallbackData != want {
+			t.Fatalf("key %d carries %q, want %q", place, held[place].CallbackData, want)
+		}
+	}
+}
+
+// TestANeedsYouLineTakesItsWordingFromTheMachineWhenTheEventHasNone is the operator's
+// report: the needs-you sentence arrived naming the dialog's code and no buttons at all,
+// because this host's `issues.changed` carries the code alone. The labels are in the
+// state tree, which is what DialogLabels reads, and the sentence names them so that the
+// keys drawn under it say the same thing.
+func TestANeedsYouLineTakesItsWordingFromTheMachineWhenTheEventHasNone(t *testing.T) {
 	live := []string{"Retry", "Ignore", "Abort"}
 	asked := []string{}
 
 	held := &poster{}
-	bot := notifier(held, notify.Options{DialogLabels: func(deviceID string) []string {
+	notified := notifier(held, notify.Options{DialogLabels: func(deviceID string) []string {
 		asked = append(asked, deviceID)
 
 		if deviceID != "abc" {
@@ -377,141 +417,45 @@ func TestANeedsYouMessageTakesItsButtonsFromTheMachineWhenTheEventHasNone(t *tes
 		return live
 	}})
 
-	bot.Announce(needsYou("13109"))
+	notified.Announce(needsYou("13109"))
 
 	messages := held.messages()
 	if len(messages) != 1 {
-		t.Fatalf("%d messages for a printer waiting on its sheet, want 1", len(messages))
+		t.Fatalf("%d lines for a printer waiting on its sheet, want 1", len(messages))
+	}
+
+	if messages[0].device != "abc" {
+		t.Fatalf("the line was written for printer %q, want abc", messages[0].device)
 	}
 
 	if len(asked) != 1 || asked[0] != "abc" {
 		t.Fatalf("the machine was asked for %v, want the printer the frame named", asked)
 	}
 
-	keys := messages[0].markup
-	if keys == nil || len(keys.InlineKeyboard) != 2 {
-		t.Fatalf("the message carries %+v, want the machine's row and the card's", keys)
-	}
-
-	row := keys.InlineKeyboard[0]
-	if len(row) != len(live) {
-		t.Fatalf("the machine offers %d buttons and the message carries %d", len(live), len(row))
-	}
-
-	for place, label := range live {
-		if row[place].Text != label {
-			t.Fatalf("button %d reads %q, want %q", place, row[place].Text, label)
-		}
-
-		want := fmt.Sprintf("dq:ab12cd34:%d", place)
-		if row[place].CallbackData != want {
-			t.Fatalf("button %d carries %q, want %q", place, row[place].CallbackData, want)
-		}
-
-		if len(row[place].CallbackData) > 64 {
-			t.Fatalf("button %d carries %d bytes of callback data", place, len(row[place].CallbackData))
-		}
-	}
-
-	// The sentence and the keys are one decision: what the message shows as buttons
-	// is what it names.
 	if !strings.Contains(messages[0].text, "Retry / Ignore / Abort") {
 		t.Fatalf("the sentence does not name the machine's buttons: %q", messages[0].text)
 	}
 }
 
-// TestANeedsYouMessageWithNoLiveButtonsKeepsTheCardAndTheMute is the printer this
-// module has no reading of — a frame about a machine the watch has not reached yet.
-// Nothing is invented: the message keeps the two keys it always had.
-func TestANeedsYouMessageWithNoLiveButtonsKeepsTheCardAndTheMute(t *testing.T) {
+// TestANeedsYouLineWithNoLiveLabelsNamesNobody is the printer this module has no reading
+// of — a frame about a machine the watch has not reached yet. Nothing is invented: the
+// line says the printer needs a person and names no button.
+func TestANeedsYouLineWithNoLiveLabelsNamesNobody(t *testing.T) {
 	held := &poster{}
-	bot := notifier(held, notify.Options{DialogLabels: func(string) []string { return nil }})
+	notified := notifier(held, notify.Options{DialogLabels: func(string) []string { return nil }})
 
-	bot.Announce(needsYou("13109"))
+	notified.Announce(needsYou("13109"))
 
 	messages := held.messages()
 	if len(messages) != 1 {
-		t.Fatalf("%d messages, want 1", len(messages))
+		t.Fatalf("%d lines, want 1", len(messages))
 	}
 
-	keys := messages[0].markup
-	if keys == nil || len(keys.InlineKeyboard) != 1 || len(keys.InlineKeyboard[0]) != 2 {
-		t.Fatalf("the message carries %+v, want the card and the mute on one row", keys)
-	}
-
-	if keys.InlineKeyboard[0][0].CallbackData != "c:ab12cd34" {
-		t.Fatalf("the card key carries %q", keys.InlineKeyboard[0][0].CallbackData)
-	}
-
-	if keys.InlineKeyboard[0][1].CallbackData != "mt:ab12cd34" {
-		t.Fatalf("the mute key carries %q", keys.InlineKeyboard[0][1].CallbackData)
+	if !strings.Contains(messages[0].text, "needs you") {
+		t.Fatalf("the line reads %q", messages[0].text)
 	}
 
 	if strings.Contains(messages[0].text, " / ") {
-		t.Fatalf("a message with no buttons still names some: %q", messages[0].text)
-	}
-}
-
-// TestADialogsButtonsStayInsideOnePayload is what the button carries and what it does
-// not: the index travels, the label does. A machine's label is not bounded and
-// callback_data is 64 bytes, so a long label costs the button nothing and a dialog of
-// six is dealt out three to a row.
-func TestADialogsButtonsStayInsideOnePayload(t *testing.T) {
-	held := &poster{}
-	bot := notifier(held, notify.Options{})
-
-	long := strings.Repeat("This label is a whole sentence on the machine's screen ", 4)
-
-	bot.Announce(needsYou("13109", "Retry", "", "Abort", long, "Ignore", "Change"))
-
-	messages := held.messages()
-	if len(messages) != 1 {
-		t.Fatalf("%d messages, want 1", len(messages))
-	}
-
-	keys := messages[0].markup
-	if keys == nil {
-		t.Fatal("the message carries no buttons")
-	}
-
-	// Five labels are sent, one of them empty: five keys, three to the first row and
-	// two to the second, and the card and the mute under them.
-	if len(keys.InlineKeyboard) != 3 {
-		t.Fatalf("five labels came out in %d rows: %+v", len(keys.InlineKeyboard), keys.InlineKeyboard)
-	}
-
-	if len(keys.InlineKeyboard[0]) != 3 || len(keys.InlineKeyboard[1]) != 2 {
-		t.Fatalf("the keys are dealt out as %d then %d, want 3 then 2",
-			len(keys.InlineKeyboard[0]), len(keys.InlineKeyboard[1]))
-	}
-
-	seen := 0
-
-	for _, row := range keys.InlineKeyboard {
-		if len(row) > notify.DialogPerRow {
-			t.Fatalf("a row of %d keys is wider than a phone: %+v", len(row), row)
-		}
-
-		for _, key := range row {
-			if len(key.CallbackData) > 64 {
-				t.Fatalf("a button carries %d bytes of callback data in %q", len(key.CallbackData), key.CallbackData)
-			}
-
-			// Telegram counts a button's label in characters and not in bytes, and
-			// the ellipsis an elided one ends with is three bytes.
-			if runes := []rune(key.Text); len(runes) > 64 {
-				t.Fatalf("a button reads %d characters: %q", len(runes), key.Text)
-			}
-		}
-	}
-
-	for _, key := range keys.InlineKeyboard[0] {
-		if strings.HasPrefix(key.CallbackData, "dq:") {
-			seen++
-		}
-	}
-
-	if seen == 0 {
-		t.Fatalf("the first row carries no dialog buttons: %+v", keys.InlineKeyboard[0])
+		t.Fatalf("a line with no buttons still names some: %q", messages[0].text)
 	}
 }

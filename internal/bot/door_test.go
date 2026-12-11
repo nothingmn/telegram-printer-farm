@@ -42,6 +42,10 @@ func (m *unanswered) AnswerCallbackQuery(ctx context.Context, params telegram.An
 	return m.inner.AnswerCallbackQuery(ctx, params)
 }
 
+func (m *unanswered) PinMessage(ctx context.Context, chatID, messageID int64) error {
+	return m.inner.PinMessage(ctx, chatID, messageID)
+}
+
 // TestTheDoorDoesNotNameTheAdminToTheRequester is the review's finding: the line
 // that says an administrator cannot be reached lands in the chat of somebody who is
 // not admitted, so it names no administrator — not a name, not a handle, not an id.

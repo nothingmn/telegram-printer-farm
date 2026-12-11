@@ -15,10 +15,10 @@ kind: sink
 # A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
 # reports at handshake as an exact string, so a prerelease suffix here installs
 # and then never starts. A beta is a GitHub pre-release, not a version here.
-version: 0.2.14
+version: 0.3.0
 license: MIT
 title: Telegram printer farm
-summary: Puts a printer farm in a Telegram group — the fleet, each printer's card, and a print starting and ending — and pauses, resumes or stops a print once an administrator grants this module control of that printer.
+summary: Puts a printer farm in a Telegram group as one console message and one live message per printer, both edited in place, and pauses, resumes or stops a print once an administrator grants this module control of that printer.
 codeowner: nothingmn
 # The module wire major the process half speaks.
 contract_major: 1
@@ -40,10 +40,11 @@ platforms:
 # finds every knob.
 #
 # Everything else the module must remember — who may talk to the bot, the join
-# requests waiting on an admin, each chat's one message, the getUpdates offset,
-# the bus cursor, the stop confirmations, the notifications that have not been
-# delivered yet, and what each printer was last seen printing — lives in the
-# module's own store, in the directory `needs.data` asks for. It is not here on
+# requests waiting on an admin, each chat's console and the card of every printer it
+# has seen, the getUpdates offset, the bus cursor, the stop confirmations, the news
+# that has not been drawn into a printer's message yet, and what each printer was
+# last seen printing — lives in the module's own store, in the directory
+# `needs.data` asks for. It is not here on
 # purpose: those change while the module runs, and a settings save is a restart,
 # which is a terrible answer to a button press.
 options:
@@ -105,5 +106,5 @@ egress:
   - host: api.telegram.org
     ports: [443]
     from: process
-    why: Polls for commands and button presses, and sends the farm board and notifications. Outbound only; the module serves no webhook and listens on no port of its own.
+    why: Polls for commands and button presses, edits the console and each printer's message, and pins each printer's message once. Outbound only; it serves no webhook and listens on no port.
     sends: Printer names and ids, states, progress, time left, file, material, temperatures, z height, attention codes with buttons or wording, outcome, printed time, filament, module principal, admitted or waiting people's ids, names and usernames; unknown codes add a Prusa help link. Token in request path.

@@ -57,10 +57,14 @@ type sender struct {
 	posted  []int64
 	deleted []int64
 	cleared []int64
+	pinned  []int64
 
 	// deleteFail is what DeleteMessage answers when a test needs the removal to fail,
 	// which is what Telegram does for a message older than 48 hours.
 	deleteFail error
+	// pinFail is what PinMessage answers when a test needs the pin refused, which is
+	// what Telegram does in a chat where the bot may not manage pinned messages.
+	pinFail error
 	// deleteHook runs inside DeleteMessage, before it answers.
 	deleteHook func()
 	next       int64
@@ -121,6 +125,21 @@ func (s *sender) ClearButtons(_ context.Context, chatID, messageID int64) error 
 	defer s.mu.Unlock()
 
 	s.cleared = append(s.cleared, messageID)
+
+	return nil
+}
+
+// PinMessage records the pins a paint attempted. A refusal is the one answer this
+// module tolerates: the message stays, and a card that is not pinned is still a card.
+func (s *sender) PinMessage(_ context.Context, chatID, messageID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.pinFail != nil {
+		return s.pinFail
+	}
+
+	s.pinned = append(s.pinned, messageID)
 
 	return nil
 }
@@ -488,6 +507,11 @@ func newHarness(t *testing.T) *harness {
 
 	now := time.Date(2026, 11, 27, 12, 4, 0, 0, time.UTC)
 
+	// One clock for everything: the board's, the handlers' and the notifier's. A test
+	// that advances it to see a line expire must not have the board judging that line
+	// against the wall clock of the machine the test runs on.
+	at := &clock{at: now}
+
 	stored := st
 
 	// The chat this harness speaks in is one an admin bound, which is what every
@@ -501,6 +525,7 @@ func newHarness(t *testing.T) *harness {
 
 	written := &lines{out: t.Logf}
 	board := NewBoard(stored, queue, recorder, written.logf)
+	board.now = at.now
 
 	return &harness{
 		chat: &Chat{
@@ -523,7 +548,7 @@ func newHarness(t *testing.T) *harness {
 		farm:   held,
 		store:  stored,
 		now:    now,
-		clock:  &clock{at: now},
+		clock:  at,
 		logs:   written,
 	}
 }
@@ -584,6 +609,76 @@ func (h *harness) shownIn(t *testing.T, chatID int64) (string, *telegram.InlineK
 	}
 
 	t.Fatalf("nothing has been drawn in chat %d", chatID)
+
+	return "", nil
+}
+
+// messageFor is the id of the message one chat holds for one printer, and of the
+// console when device is empty.
+func (h *harness) messageFor(t *testing.T, chatID int64, device string) int64 {
+	t.Helper()
+
+	view, known := h.store.Doc().ViewFor(chatID, device)
+	if !known || view.MessageID == 0 {
+		t.Fatalf("chat %d holds no message for %q", chatID, device)
+	}
+
+	return view.MessageID
+}
+
+// sendsIn is how many messages one chat has had posted into it, which is the count
+// the one-message rule is decided by.
+func (h *harness) sendsIn(chatID int64) int {
+	h.sender.mu.Lock()
+	defer h.sender.mu.Unlock()
+
+	found := 0
+
+	for _, held := range h.sender.sent {
+		if held.ChatID == chatID {
+			found++
+		}
+	}
+
+	return found
+}
+
+// editsTo is how many edits one message has had, by id.
+func (h *harness) editsTo(messageID int64) int {
+	h.sender.mu.Lock()
+	defer h.sender.mu.Unlock()
+
+	found := 0
+
+	for _, held := range h.sender.edits {
+		if held.MessageID == messageID {
+			found++
+		}
+	}
+
+	return found
+}
+
+// drawnIn is the last text one message was given, by id, and its keyboard.
+func (h *harness) drawnIn(t *testing.T, messageID int64) (string, *telegram.InlineKeyboardMarkup) {
+	t.Helper()
+
+	h.sender.mu.Lock()
+	defer h.sender.mu.Unlock()
+
+	for index := len(h.sender.edits) - 1; index >= 0; index-- {
+		if held := h.sender.edits[index]; held.MessageID == messageID {
+			return held.Text, held.ReplyMarkup
+		}
+	}
+
+	for index := len(h.sender.sent) - 1; index >= 0; index-- {
+		if h.sender.posted[index] == messageID {
+			return h.sender.sent[index].Text, h.sender.sent[index].ReplyMarkup
+		}
+	}
+
+	t.Fatalf("message %d has never been drawn", messageID)
 
 	return "", nil
 }

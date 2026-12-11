@@ -4,10 +4,11 @@
 //
 // The host's settings are a startup snapshot delivered once, and a save is a
 // restart. Everything that changes while the module runs — who may talk to the
-// bot, the join requests waiting on an admin, where each chat's one message
-// lives, the long poll's place, the bus cursor, the stop confirmations, the
-// notifications that have been written down and not yet delivered, and what each
-// printer was last seen printing — is this document's business, not the manifest's.
+// bot, the join requests waiting on an admin, the console and the card of every
+// printer a chat has been shown, the long poll's place, the bus cursor, the stop
+// confirmations, the news that has been written down and not yet drawn, and what
+// each printer was last seen printing — is this document's business, not the
+// manifest's.
 //
 // # The rules this package keeps
 //
@@ -45,7 +46,12 @@ import (
 
 // Version is the schema version this release writes. Step it through the
 // upgrades table below; never jump it.
-const Version = 4
+//
+// 5 is the release that turned a notification into a line inside a printer's own
+// message. The row it wrote down grew the printer it belongs to and the moment it
+// stops being news, which is a shape an earlier release would refuse to read (it
+// decodes with unknown fields disallowed), so the version steps with it.
+const Version = 5
 
 // FileName is the document's name inside the granted directory.
 const FileName = "telegram-printer-farm.json"
@@ -156,8 +162,8 @@ func (e *CorruptError) Error() string {
 func (e *CorruptError) Unwrap() error { return e.Err }
 
 // Chat is one Telegram chat the bot speaks in: the group the staff share, or
-// the operator's own DM. Notifications are sent here and the one board message
-// lives here.
+// the operator's own DM. The lines about its printers are drawn here, and its
+// console and one message per printer live here.
 type Chat struct {
 	ID      int64     `json:"id"`
 	Title   string    `json:"title,omitempty"`
@@ -212,9 +218,18 @@ type Removal struct {
 	At        time.Time `json:"at"`
 }
 
-// View is one chat's one message: the id it was posted as, and which screen it
-// currently draws. Every navigation edits this message, so a chat holds one
-// board rather than a scroll of them.
+// View is one message this bot owns in one chat: the id it was posted as, and which
+// screen it currently draws. Every navigation edits a message, so a chat holds a
+// fixed handful of messages rather than a scroll of them.
+//
+// There are two kinds, told apart by Device. A view with an empty Device is the
+// chat's console: the menu, the fleet, the prints that ended, the alerts, the people.
+// A view with a Device is that printer's own message, which shows its card and
+// nothing else. One chat therefore holds one console and one message per printer it
+// has been shown, and (chat, device) is the key both of them are found by. The
+// on-disk shape did not change for this: Device was already the field a card
+// recorded, so an upgrade reinterprets the rows a 0.2.x document holds rather than
+// rewriting them.
 type View struct {
 	ChatID    int64     `json:"chat_id"`
 	MessageID int64     `json:"message_id"`
@@ -224,7 +239,7 @@ type View struct {
 	EditedAt  time.Time `json:"edited_at,omitempty"`
 }
 
-// The screens a chat's one message can draw. They are words a callback and a
+// The screens one of a chat's messages can draw. They are words a callback and a
 // log line switch on, so the list is closed.
 const (
 	ScreenFleet  = "fleet"
@@ -236,6 +251,16 @@ const (
 	ScreenPerson = "person"
 	ScreenHelp   = "help"
 	ScreenMenu   = "menu"
+	// ScreenDialog is the confirmation a press on one of the machine's own buttons
+	// draws. It is its own word rather than a second use of ScreenStop because the
+	// two screens answer different questions, and a log line or a refresh that could
+	// not tell them apart would have to guess which key it is standing behind.
+	ScreenDialog = "dialog"
+	// ScreenGone is the page a printer's message shows once the machine is no longer
+	// in the farm. It is on the printer's own message and not on the console, so it
+	// names the printer the message is about and is repainted back into a card if the
+	// machine comes back.
+	ScreenGone = "gone"
 )
 
 // Confirmation is one pending destructive action: the nonce a button carries,
@@ -313,21 +338,32 @@ type Updates struct {
 	Last int64 `json:"last_handled,omitempty"`
 }
 
-// Outbox is one notification this module wrote down and has not delivered.
+// Outbox is one line this module wrote down as news and has not yet shown in the
+// chat it belongs to.
 //
-// It exists because a queued notification is not a delivered one. The queue is
-// memory: a restart, a crash or a kill takes whatever was waiting in it, and the
-// announced ledger says the print was already told so nothing ever asks again.
-// This row is written before the message is handed to the queue and removed only
-// when the send returned nil, so a message Telegram refused is still here when
+// It exists because a queued line is not a delivered one. The queue is memory: a
+// restart, a crash or a kill takes whatever was waiting in it, and the announced
+// ledger says the print was already told so nothing ever asks again. This row is
+// written before the message it belongs to is asked to redraw, and removed only when
+// that edit returned nil, so a line that never reached a message is still here when
 // the process comes back.
 //
-// The id is a nonce, so the row that a send has finished is the row that send
-// started from and not another one that happens to say the same words.
+// The id is a nonce, so the row a paint has finished is the row that paint started
+// from and not another one that happens to say the same words.
 type Outbox struct {
 	ID     string `json:"id"`
 	ChatID int64  `json:"chat_id"`
 	Text   string `json:"text"`
+	// DeviceID is the printer whose message this line belongs in, and it is what
+	// makes the row deliverable now that a notification is an edit and not a
+	// message of its own. A row written by 0.2.x carries none: there was no
+	// printer message to put it in, so the upgrade to schema 5 drops those.
+	DeviceID string `json:"device_id,omitempty"`
+	// Until is when this line stops being news. A print that started is worth a
+	// line above a card for a few minutes and is clutter in a message somebody
+	// reads an hour later, so the row carries its own expiry rather than every
+	// reader inventing one.
+	Until time.Time `json:"until,omitempty"`
 	// Kind is the event this came from — a print starting, a print ending, a
 	// printer that needs a person — and it is a record rather than something
 	// this module branches on. JobID is empty for anything that is not one
@@ -396,9 +432,9 @@ type Document struct {
 	Announced     []Announced    `json:"announced,omitempty"`
 	Updates       Updates        `json:"updates,omitempty"`
 
-	// Outbox is every notification written down and not yet delivered. It is
-	// what makes a message that never left survive the process that queued it,
-	// and it is empty on a healthy module.
+	// Outbox is every line written down as news and not yet shown in the message it
+	// belongs to. It is what makes a line that never reached a chat survive the
+	// process that recorded it, and it is empty on a healthy module.
 	Outbox []Outbox `json:"outbox,omitempty"`
 
 	// Memory is what this module last knew about each printer's print, and what it
@@ -554,7 +590,7 @@ func (d *Document) dropPrivateChat(personID int64) {
 	}
 
 	d.Chats = chats
-	d.ForgetView(personID)
+	d.ForgetChatViews(personID)
 
 	confirmed := d.Confirmations[:0]
 
@@ -909,12 +945,13 @@ func (d *Document) ExpireRequests(at time.Time) int {
 	return dropped
 }
 
-// ---- one message per chat ------------------------------------------------
+// ---- one message per chat, and one per printer ---------------------------
 
-// ViewFor returns the view a chat holds.
-func (d Document) ViewFor(chatID int64) (View, bool) {
+// ViewFor returns the message a chat holds for one screen's owner: the console when
+// device is empty, and that printer's own message when it names one.
+func (d Document) ViewFor(chatID int64, device string) (View, bool) {
 	for _, held := range d.Views {
-		if held.ChatID == chatID {
+		if held.ChatID == chatID && held.Device == device {
 			return held, true
 		}
 	}
@@ -922,11 +959,38 @@ func (d Document) ViewFor(chatID int64) (View, bool) {
 	return View{}, false
 }
 
-// SetView records the one message a chat's board lives in, replacing what it
-// held.
+// ViewsFor returns every message one chat holds, the console and its printers.
+func (d Document) ViewsFor(chatID int64) []View {
+	held := make([]View, 0, 2)
+
+	for _, view := range d.Views {
+		if view.ChatID == chatID {
+			held = append(held, view)
+		}
+	}
+
+	return held
+}
+
+// ViewForMessage returns the message one id names inside one chat, which is how a
+// press finds out which message it came from. A message id is unique per chat and
+// not across chats, so both halves are in the question.
+func (d Document) ViewForMessage(chatID, messageID int64) (View, bool) {
+	for _, held := range d.Views {
+		if held.ChatID == chatID && held.MessageID == messageID {
+			return held, true
+		}
+	}
+
+	return View{}, false
+}
+
+// SetView records the message one screen's owner lives in, replacing what that owner
+// held. A chat's console and each of its printers are separate rows, so setting the
+// console's id never touches a printer's message.
 func (d *Document) SetView(view View) {
 	for index, held := range d.Views {
-		if held.ChatID == view.ChatID {
+		if held.ChatID == view.ChatID && held.Device == view.Device {
 			d.Views[index] = view
 
 			return
@@ -936,9 +1000,12 @@ func (d *Document) SetView(view View) {
 	d.Views = append(d.Views, view)
 }
 
-// ForgetView drops a chat's message id, which is what a delete of that message
-// costs.
-func (d *Document) ForgetView(chatID int64) {
+// ForgetChatViews drops every message one chat holds, the console and its printers.
+//
+// There is no per-message forget: a message a person deleted is not forgotten and
+// reposted, which is what the board does when an edit is refused because the message
+// is gone. A chat that stops being one this bot speaks in is the case this is for.
+func (d *Document) ForgetChatViews(chatID int64) {
 	kept := d.Views[:0]
 
 	for _, held := range d.Views {
@@ -1174,6 +1241,31 @@ func (d *Document) MarkAnnounced(entry Announced, at time.Time) {
 
 // ---- what has not been said yet -------------------------------------------
 
+// LinesFor answers the lines written down for one printer's message that are still
+// news at one moment, oldest first.
+//
+// It is what a paint draws above the card. A row past its own Until is not returned:
+// the window a line is held for belongs to the row, so a restart cannot lengthen it
+// and no reader has to invent one. A row for another printer, or for another chat, is
+// somebody else's.
+func (d Document) LinesFor(chatID int64, deviceID string, at time.Time) []Outbox {
+	held := make([]Outbox, 0, 2)
+
+	for _, entry := range d.Outbox {
+		if entry.ChatID != chatID || entry.DeviceID != deviceID {
+			continue
+		}
+
+		if !entry.Until.IsZero() && !at.Before(entry.Until) {
+			continue
+		}
+
+		held = append(held, entry)
+	}
+
+	return held
+}
+
 // AddOutbox records one notification that has been written down and not
 // delivered, dropping the oldest when the list is at its bound.
 //
@@ -1390,6 +1482,30 @@ var upgrades = map[int]upgrade{
 
 		held["schema_version"] = json.RawMessage("4")
 		held["memory"] = json.RawMessage("[]")
+
+		return json.Marshal(held)
+	},
+	// Version 5 adds the printer and the expiry to a row of the outbox, because a
+	// notification stopped being a message of its own and became a line inside that
+	// printer's message. The step empties the outbox rather than carrying it: a row
+	// a version 4 document holds names no printer, so there is no message to put it
+	// in, and inventing one would be this release putting a week-old print into the
+	// card of a machine that is now printing something else. What that costs is
+	// stated: a line written down but never delivered by 0.2.x is dropped at the
+	// upgrade instead of arriving after it. Every other member — people, chats,
+	// views, what was announced, the requests, the confirmations, the mutes, the
+	// volumes, the memory, the offsets, the cursor — passes through as written.
+	// Views need no step: Device was already the field a card recorded, so an
+	// existing row is read as the message of the printer it names, and a row with no
+	// device is read as the console.
+	4: func(raw []byte) ([]byte, error) {
+		held, err := objectOf(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		held["schema_version"] = json.RawMessage("5")
+		held["outbox"] = json.RawMessage("[]")
 
 		return json.Marshal(held)
 	},
@@ -1663,9 +1779,9 @@ func (s *Store) NoteAnnounced(deviceID, jobID, kind string) error {
 	})
 }
 
-// KeepOutbox writes one undelivered notification down, and answers the id it was
-// given. An entry with no id is given a nonce here, which is the one piece of the
-// row that has to be unique for the removal to name the right row.
+// KeepOutbox writes one line that has not been shown yet, and answers the id it was
+// given. An entry with no id is given a nonce here, which is the one piece of the row
+// that has to be unique for the removal to name the right row.
 func (s *Store) KeepOutbox(entry Outbox) (string, error) {
 	if entry.ID == "" {
 		id, err := Nonce()
@@ -1691,10 +1807,30 @@ func (s *Store) KeepOutbox(entry Outbox) (string, error) {
 	return entry.ID, nil
 }
 
-// DropOutbox forgets one row, after its send returned nil.
+// DropOutbox forgets one row, after the edit that carried it returned nil.
 func (s *Store) DropOutbox(id string) error {
 	return s.Update(func(doc *Document) error {
 		doc.DropOutbox(id)
+
+		return nil
+	})
+}
+
+// DropOutboxRows forgets several rows in one write.
+//
+// It is what a paint earns when it carried more than one line: a print that started and
+// ended inside one repaint interval is two rows above one card, and two writes of the
+// whole document to remove them is a cost the store should not pay for a message it
+// has already sent.
+func (s *Store) DropOutboxRows(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+
+	return s.Update(func(doc *Document) error {
+		for _, id := range ids {
+			doc.DropOutbox(id)
+		}
 
 		return nil
 	})

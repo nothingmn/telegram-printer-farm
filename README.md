@@ -1,32 +1,41 @@
 # Telegram Printer Farm
 
-A Prusa Connect module that puts a printer farm in a Telegram group: the fleet on one message, a card
-for each printer, pause and resume, and stop behind a confirmation that names what it costs.
+A Prusa Connect module that puts a printer farm in a Telegram group: one console message, one live
+message per printer, pause and resume, and stop behind a confirmation that names what it costs.
 
 It is a service module — one Go process, no page in the app — and it talks to exactly one host outside
 Connect: `api.telegram.org:443`, outbound, no webhook, no listening port.
 
 ## What it does
 
+- **One console, one message per printer.** Every command is answered by editing the chat's console:
+  the menu, the fleet, the prints that ended, the alerts, the people, the help. Each printer gets a
+  message of its own, posted the first time you open it, pinned at the top of the chat, and edited
+  from then on. Nothing accumulates, and the history stops growing on its own.
 - **`/fleet`** — every printer the module may see, one line each: the state word the printer
   published, then what is measured beside it — temperatures against their targets, no filament
   loaded, the print it was standing between — and `not reporting` with how long when nothing has
   been heard from one.
 - **A printer's card** — tap a name: state, file, material, percent, time left, temperatures, and the
   controls the printer's own state accepts. `[Pause]` while printing, `[Resume]` while paused, `[Stop]`,
-  `[⟳ Refresh]`. Every screen is an edit of the same message, so a chat holds one board and never a
-  scroll of them.
-- **`[Stop]`** — rewrites that message into a confirmation that names the cost (how far the print has
-  got, how long is left, what is loaded). `[Stop it]` carries a nonce that dies in sixty seconds and is
-  only good for the print it was drawn against.
-- **Notifications** — separate messages, never edits: a print starting, a print ending (finished,
-  failed, cancelled, or *I don't know how it ended*), and a printer that needs a person. Never progress,
-  never a printer that merely went quiet.
+  `[⟳ Refresh]`. An open card follows the machine: it is repainted as the print moves.
+- **`[Stop]`** — rewrites the card into a confirmation that names the cost (how far the print has got,
+  how long is left, what is loaded). `[Stop it]` carries a nonce that dies in sixty seconds and is only
+  good for the print it was drawn against.
+- **A line when something happens** — a print starting, a print ending (finished, failed, cancelled,
+  or *I don't know how it ended*), and a printer that needs a person. It is a line held above that
+  printer's card for five minutes and then dropped, never a message of its own. **Telegram does not
+  notify for an edit, so a phone does not buzz for any of it** — see *What it deliberately does not
+  do*. Never progress, never a printer that merely went quiet as an alert.
 - **`/jobs`** — the last ten prints that ended. **`/alerts`** — everything, errors only, or off, per
   chat. **`/people`** — who is waiting to be let in and who is in (admins only). **`/help`** — what the
   bot is and why a button is missing.
 - **The door** — a stranger who messages the bot becomes a join request: every admin is asked, in a
   private message, with `[Let in]` and `[Deny]`. Nothing happens until an admin answers.
+
+A press is answered in the message it was pressed on: a confirmation under a printer's card, and the
+sentence that verb earns, both stay in that printer's message. A command typed in the chat is answered
+in the console.
 
 Two roles and no more. An **admin** may admit and remove people. A **member** controls every printer.
 There is no per-printer and no per-action permission. Identity is the numeric Telegram user id and
@@ -130,7 +139,7 @@ docker cp dist prusa_connect:/config/releases/telegram-printer-farm
 docker cp /tmp/farm-settings.json prusa_connect:/config/releases/telegram-printer-farm/
 docker exec -u 10001 prusa_connect sh -c 'cd /config/releases/telegram-printer-farm && sha256sum -c checksums.txt'
 docker exec prusa_connect /prusa_connect module add \
-  github.com/nothingmn/telegram-printer-farm@0.2.14 \
+  github.com/nothingmn/telegram-printer-farm@0.3.0 \
   -from /config/releases/telegram-printer-farm \
   -settings /config/releases/telegram-printer-farm/farm-settings.json \
   -approve
@@ -145,8 +154,9 @@ written per printer by an administrator, as the section before this one says.
 ### 5. Bind the group
 
 In the group, send `/start` — as the admin whose id you installed. That is what records the group as a
-chat the bot speaks in: the board lives there and notifications are sent there. `/fleet` then shows the
-printers, and a printer's name button opens its card.
+chat the bot speaks in: the console lives there and a printer's message is posted there the first time
+somebody opens that printer. `/fleet` then shows the printers, and a printer's name button opens its
+card in its own message at the top of the chat.
 
 ### 6. Then let people in
 
@@ -164,15 +174,24 @@ list with your id beside theirs; denying is remembered for a day so they cannot 
   wrong.
 - **No raw gcode, no tuning, no firmware.** They need `opaque_payload` or `configure`, and a phone
   keyboard is the worst possible input for any of them.
-- **No dialog answers yet.** A printer that needs a person notifies you; answering it from the chat is
-  the next thing, not this thing.
+- **No free text to a printer.** A printer that needs a person raises a line on its card with the
+  machine's own buttons under it; pressing one is confirmed first, only an admin may, and the live
+  question is re-read before anything is sent, so a button that has moved on is refused rather than
+  guessed at. What the module never does is send words somebody typed to a printer.
 - **No progress messages.** A farm of eight printers would send fifty a day.
+- **No buzz for the farm.** Telegram notifies for a message it receives, and not for an edit, so a chat
+  that holds one message per printer is told about a print silently: the line is above the card when
+  somebody looks, and no phone rings for it. This was chosen deliberately — a message that arrives once
+  and is then stale was worth less than one that is always current — and a phone now buzzes only for
+  something a person sent. If a buzz for a finished print matters more than a current card, that is the
+  trade to reopen, and it is one line in the changelog to reverse.
 
 ## Where its state lives
 
 The module keeps one JSON document in the writable directory the install grants it: who may use the bot,
-the join requests, each chat's one message, the long poll's place, the bus cursor and the stop
-confirmations. It survives a restart and an upgrade, because a settings save is a restart and a saved
+the join requests, each chat's console and the card of every printer it has been shown, the long poll's
+place, the bus cursor, the stop confirmations and the news that has not been drawn into a printer's
+message yet. It survives a restart and an upgrade, because a settings save is a restart and a saved
 conversation must not be the only record of who is allowed.
 
 It does **not** survive `module purge` or a fresh install. Back it up from the container's

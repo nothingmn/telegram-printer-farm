@@ -34,12 +34,13 @@
 //
 // # The store
 //
-// The allowlist, the join requests waiting on an admin, each chat's one message,
-// the getUpdates offset, the bus cursor, the stop confirmations and the
-// notifications that have not been delivered live in this module's own store, in
-// the directory the operator's data grant names — not in the settings, because
-// they change while the module runs and a settings save restarts it. Every route
-// that changes the store writes it or refuses; see api.go and internal/store.
+// The allowlist, the join requests waiting on an admin, the console and the card of
+// every printer a chat has seen, the getUpdates offset, the bus cursor, the stop
+// confirmations and the news that has been written down and not yet drawn live in this
+// module's own store, in the directory the operator's data grant names — not in the
+// settings, because they change while the module runs and a settings save restarts it.
+// Every route that changes the store writes it or refuses; see api.go and
+// internal/store.
 //
 // # Errors
 //
@@ -83,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.2.14")
+	release = extension.Version("0.3.0")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -375,6 +376,14 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		next.queue = telegram.NewQueue(next.client, telegram.QueueOptions{Logf: logf})
 		next.board = bot.NewBoard(next.store, next.queue, next.client, logf)
 
+		// The news that rides above a printer's card is written down in the module's
+		// own store, so the board is given the store as the place to read it and to
+		// take it away from. An install with no data directory has nowhere to keep a
+		// line and draws the card alone.
+		if next.store != nil {
+			next.board.WithLines(storeLines{next.store})
+		}
+
 		// What this process remembers about the verbs it has sent: the wait a card
 		// carries until the printer's own word moves, and, from two readings, whether a
 		// machine looks wedged. It is process-local on purpose — a restart says nothing
@@ -437,15 +446,10 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 	}
 
 	if next.queue != nil {
-		// A notification is written down in the store before it is queued, so one
-		// Telegram never took is still here at the next start rather than lost
-		// with the process. A module with no data directory has nowhere to write
-		// one and says so once, then sends anyway.
-		var outbox notify.Outbox
-		if next.store != nil {
-			outbox = storeOutbox{next.store}
-		}
-
+		// A line is written down in the store before anything is asked to draw it, so
+		// one the process died holding is still here at the next start rather than lost
+		// with the process. A module with no data directory has nowhere to write one,
+		// says so once, and draws the card without the news.
 		next.notifier = notify.New(notify.Options{
 			FarmName: sent.FarmName,
 			Chats:    next.auth.FarmChats,
@@ -453,10 +457,10 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Muted:    next.muted,
 			Code:     bot.Code,
 			// The `issues.changed` frame this host publishes carries the dialog's
-			// code and no button list, so the needs-you message would show the card
-			// and the mute and no machine keys at all. The buttons are in the state
-			// tree — the same reading the card draws and the press handler answers
-			// against — so they are read from there when the frame has none.
+			// code and no button list, so a needs-you line would name buttons the
+			// card then did not draw. The buttons are in the state tree — the same
+			// reading the card draws and the press handler answers against — so the
+			// sentence is written from there when the frame has none.
 			DialogLabels: func(deviceID string) []string {
 				snapshot, known := next.feed.Snapshot(deviceID)
 				if !known {
@@ -465,10 +469,10 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 
 				return snapshot.Dialogue.Buttons
 			},
-			Outbox:   outbox,
+			Outbox:   outboxOf(next.store),
 			SpeaksIn: func(chatID int64) bool { return next.store.Doc().SpeaksIn(chatID) },
 			Logf:     logf,
-		}, queuePoster{next.queue})
+		}, lineNotice{next.repaint})
 	}
 
 	var sink events.Sink
@@ -694,7 +698,12 @@ func (a *app) logContact(held []fleet.Event) {
 			logf("%s is not reporting (%s); last said %s", name, event.Reading.Age.Round(time.Second),
 				wordOr(event, "nothing this build reads"))
 
-			// The board says "not reporting" from the same reading; nothing is sent.
+			// The card says "not reporting" from the same reading, and the line above
+			// it says when the machine went quiet — once per transition, because this
+			// is a transition and not a state.
+			if a.notifier != nil {
+				a.notifier.WentQuiet(event.DeviceID, name, event.Reading.Age)
+			}
 		case fleet.Regained:
 			logf("%s is reporting again", name)
 		}
@@ -786,13 +795,39 @@ func (a *app) muted(chatID int64, deviceID string) bool {
 // module.
 func runningApp() *app { return running.Load() }
 
-// queuePoster is the queue as internal/notify sees it: one call that hands a line
-// over and does not wait, and a receipt called when the send itself has been tried.
-type queuePoster struct{ queue *telegram.Queue }
+// lineNotice is internal/notify's ask as the repainter hears it: one printer's message
+// in one chat has a line written down for it, so redraw that message and no other.
+//
+// It is deliberately not a send. Nothing in this module tells Telegram that something
+// happened any more: the message is edited, and an edit does not buzz a phone. That is
+// the trade the operator made, and it is said out loud in the changelog.
+type lineNotice struct{ repaint *bot.Repainter }
 
-// Send enqueues one notification and reports what the send answered.
-func (p queuePoster) Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, receipt func(error)) error {
-	return p.queue.SendThen(chatID, text, markup, receipt)
+// Notice asks for one message to be repainted. A repainter that was never built — the
+// bot half is off — answers nothing, which is right: there is no message to draw.
+func (n lineNotice) Notice(chatID int64, deviceID string) {
+	n.repaint.MarkLine(chatID, deviceID)
+}
+
+// storeLines is the store as internal/bot reads the lines above a card through.
+type storeLines struct{ store *store.Store }
+
+// Pending answers the rows still worth drawing for one message, oldest first.
+func (l storeLines) Pending(chatID int64, deviceID string, at time.Time) []store.Outbox {
+	return l.store.Doc().LinesFor(chatID, deviceID, at)
+}
+
+// Done removes the rows one paint carried, in one write.
+func (l storeLines) Done(ids []string) error { return l.store.DropOutboxRows(ids) }
+
+// outboxOf is the store as internal/notify writes a line through, and nil for a module
+// the operator granted no writable directory.
+func outboxOf(st *store.Store) notify.Outbox {
+	if st == nil {
+		return nil
+	}
+
+	return storeOutbox{st}
 }
 
 // storeOutbox is the store as internal/notify writes an undelivered message
@@ -804,10 +839,12 @@ func (o storeOutbox) Keep(entry notify.Outstanding) (string, error) {
 	return o.store.KeepOutbox(store.Outbox{
 		ID:        entry.ID,
 		ChatID:    entry.ChatID,
+		DeviceID:  entry.DeviceID,
 		Text:      entry.Text,
 		Kind:      entry.Kind,
 		JobID:     entry.JobID,
 		CreatedAt: entry.CreatedAt,
+		Until:     entry.Until,
 	})
 }
 
@@ -824,10 +861,12 @@ func (o storeOutbox) Waiting() []notify.Outstanding {
 		out = append(out, notify.Outstanding{
 			ID:        entry.ID,
 			ChatID:    entry.ChatID,
+			DeviceID:  entry.DeviceID,
 			Text:      entry.Text,
 			Kind:      entry.Kind,
 			JobID:     entry.JobID,
 			CreatedAt: entry.CreatedAt,
+			Until:     entry.Until,
 		})
 	}
 

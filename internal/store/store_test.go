@@ -370,9 +370,9 @@ func TestAVersionTwoDocumentIsUpgraded(t *testing.T) {
 		t.Fatalf("the people and chats came through as %+v and %+v", doc.Chats, doc.People)
 	}
 
-	view, ok := doc.ViewFor(-1001234)
-	if !ok || view.MessageID != 987 || view.Screen != store.ScreenCard || view.Device != "0ddba11c" {
-		t.Fatalf("the chat's screen came through as %+v", view)
+	view, ok := doc.ViewFor(-1001234, "0ddba11c")
+	if !ok || view.MessageID != 987 || view.Screen != store.ScreenCard {
+		t.Fatalf("the printer's message came through as %+v", view)
 	}
 
 	if !doc.WasAnnounced("0ddba11c", "j-1", "job.settled") {
@@ -530,21 +530,88 @@ func TestAVersionThreeDocumentIsUpgraded(t *testing.T) {
 		t.Fatalf("the people and chats came through as %+v and %+v", doc.Chats, doc.People)
 	}
 
-	view, ok := doc.ViewFor(-1001234)
-	if !ok || view.MessageID != 987 || view.Screen != store.ScreenCard || view.Device != "0ddba11c" {
-		t.Fatalf("the chat's screen came through as %+v", view)
+	view, ok := doc.ViewFor(-1001234, "0ddba11c")
+	if !ok || view.MessageID != 987 || view.Screen != store.ScreenCard {
+		t.Fatalf("the printer's message came through as %+v", view)
 	}
 
 	if !doc.WasAnnounced("0ddba11c", "j-1", "job.settled") {
 		t.Fatal("what had already been announced was lost, so a restart would announce it again")
 	}
 
-	if len(doc.Outbox) != 1 || doc.Outbox[0].ID != "row-1" || doc.Outbox[0].JobID != "job-7" {
-		t.Fatalf("the outbox came through as %+v", doc.Outbox)
+	// The row a version 3 document holds is dropped at the step to 5, which is where a
+	// notification stopped being a message of its own: a row that names no printer has
+	// no message to go in, and this release will not invent one. Everything else the
+	// document holds is asserted above and still comes through.
+	if len(doc.Outbox) != 0 {
+		t.Fatalf("the upgrade kept %d outbox rows that name no printer: %+v", len(doc.Outbox), doc.Outbox)
 	}
 
 	if doc.Updates.Next != 501 || doc.Updates.Last != 500 || doc.Cursor != "cursor-7" {
 		t.Fatalf("the offsets and the cursor came through as %+v and %q", doc.Updates, doc.Cursor)
+	}
+}
+
+// TestAVersionFourDocumentIsUpgraded is the step this release adds, on its own: a
+// document written before a notification became a line inside a printer's message.
+//
+// The outbox is emptied and nothing else is touched. A row from 0.2.x names no printer,
+// so there is no message to put it in, and the honest cost of that — stated in the
+// changelog rather than smoothed over — is that a line written down and never delivered
+// before the upgrade does not arrive after it. The views need no step: a row that names
+// a device was already a card, and a row that names none becomes the console.
+func TestAVersionFourDocumentIsUpgraded(t *testing.T) {
+	raw := []byte(`{
+  "schema_version": 4,
+  "seeded": true,
+  "chats": [{"id": -1001234, "title": "the garage", "kind": "group"}],
+  "people": [{"id": 42, "name": "Robin", "role": "admin"}, {"id": 43, "name": "Sam", "role": "member", "added_by": 42}],
+  "views": [
+    {"chat_id": -1001234, "message_id": 987, "screen": "card", "device": "0ddba11c"},
+    {"chat_id": -1001234, "message_id": 988, "screen": "fleet"}
+  ],
+  "alerts": [{"chat_id": -1001234, "volume": "all"}],
+  "mutes": [{"chat_id": -1001234, "device_id": "0ddba11c"}],
+  "memory": [{"device_id": "0ddba11c", "file": "fence.gcode", "progress": 62}],
+  "announced": [{"device_id": "0ddba11c", "job_id": "j-1", "kind": "job.settled"}],
+  "outbox": [{"id": "row-1", "chat_id": 502225909, "text": "\u2714 Hermes MK4 finished", "kind": "job.settled", "job_id": "job-7", "created_at": "2026-12-02T15:15:46Z"}],
+  "updates": {"next_offset": 501, "last_handled": 500},
+  "cursor": "cursor-7"
+}`)
+
+	doc, err := store.Decode(raw)
+	if err != nil {
+		t.Fatalf("a version 4 document was refused: %v", err)
+	}
+
+	if doc.SchemaVersion != store.Version {
+		t.Fatalf("the upgrade left schema version %d, want %d", doc.SchemaVersion, store.Version)
+	}
+
+	if len(doc.Outbox) != 0 {
+		t.Fatalf("a version 4 outbox was carried, and it names no printer: %+v", doc.Outbox)
+	}
+
+	printer, ok := doc.ViewFor(-1001234, "0ddba11c")
+	if !ok || printer.MessageID != 987 || printer.Screen != store.ScreenCard {
+		t.Fatalf("the printer's message came through as %+v", printer)
+	}
+
+	console, ok := doc.ViewFor(-1001234, "")
+	if !ok || console.MessageID != 988 || console.Screen != store.ScreenFleet {
+		t.Fatalf("the console came through as %+v", console)
+	}
+
+	if len(doc.Views) != 2 {
+		t.Fatalf("the upgrade left %d views, want the console and the card", len(doc.Views))
+	}
+
+	if row, known := doc.MemoryFor("0ddba11c"); !known || row.File != "fence.gcode" {
+		t.Fatalf("the memory came through as %+v", row)
+	}
+
+	if !doc.Muted(-1001234, "0ddba11c") || doc.Volume(-1001234) != store.VolumeAll {
+		t.Fatal("the mute or the volume was lost")
 	}
 }
 

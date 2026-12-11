@@ -1,67 +1,63 @@
-// Package notify decides which durable events reach a chat, and what they say.
+// Package notify decides which durable events are news, and what they say.
 //
-// # Notifications are separate messages, never edits
+// # A line inside a printer's message, never a message of its own
 //
-// The chat holds exactly one message that is a board: /fleet, a printer's card,
-// its stop confirmation every one of them is an edit of that message, so the
-// screen never accumulates. A notification is the opposite and deliberately so:
-// it is sent, it stays, and it is what somebody scrolls back to on Saturday when
-// they wonder why the dragon failed. An edit at 03:14 would overwrite whatever
-// the operator was reading and leave no trace.
+// The chat holds one console and one message per printer, and every one of them is
+// edited rather than posted (see internal/bot). So a notification is not a message:
+// it is a line held above that printer's card for a few minutes and then dropped. An
+// event about a printer is news for the printer's message and nowhere else, and the
+// cost of the operator's decision is stated plainly — Telegram buzzes for a message,
+// not for an edit, so a line appearing above a card does not ring a phone.
+//
+// The line is written down in the module's own store before anything is asked to
+// redraw, so a process that dies between writing and painting leaves the line for the
+// next paint, and the row goes only when the edit that carried it returned.
 //
 // # What is announced, and what is not
 //
 //   - a print starting, once, and a print ending — finished, failed or cancelled;
 //   - a printer that needs a person: `awaiting_operator`, which means a dialog is
-//     up and nothing happens until somebody answers it, with the machine's own
-//     buttons on the message so it can be answered from the phone.
+//     up and nothing happens until somebody answers it. The line says what the
+//     machine is asking, and the machine's own buttons are drawn on the card under
+//     it, so it can be answered from the phone;
+//   - a printer nobody can hear from any more, once, because a machine that has
+//     stopped reporting is the other half of "is anything wrong".
 //
-// Never progress: a farm of eight printers would send fifty messages a day and a
-// person would stop reading all of them. Never a printer that merely went quiet
-// or departed: a printer switched off overnight is not an alert, and `departed`
-// is the issue reason that says exactly that.
+// Never progress: a farm of eight printers would write fifty lines a day and a person
+// would stop reading all of them. Never `departed` on its own: a printer switched off
+// overnight is not an alert and `departed` is the issue reason that says exactly that.
 //
 // # An end with no outcome is not news at all
 //
-// The host records `unknown` for a row nobody said the end of, and on this farm
-// that is usually not an end: it writes a fresh row every time the printer's job
-// pointer flaps. Ten rows were observed for one printer in a day, six of them the
-// same five-hour file alternating with an eight-minute one, every row idle with no
-// start and no end time. Announced, that is a stream of "the print ended and the
-// printer did not say how" lines naming whichever file the pointer happened to
-// hold: alarming, contradictory, and about the host's bookkeeping rather than the
-// print. So a settled frame that named no outcome announces nothing at all, with a
-// dialog up or without one. The file and the moment are still kept per printer,
-// because the start that follows an interruption of the same file within
-// ResumeAfter reads as resumed — that is what happened: the print never stopped.
+// The host records `unknown` for a row nobody said the end of, and on this farm that
+// is usually not an end: it writes a fresh row every time the printer's job pointer
+// flaps. Ten rows were observed for one printer in a day, six of them the same
+// five-hour file alternating with an eight-minute one, every row idle with no start
+// and no end time. Announced, that is a stream of "the print ended and the printer did
+// not say how" lines naming whichever file the pointer happened to hold: alarming,
+// contradictory, and about the host's bookkeeping rather than the print. So a settled
+// frame that named no outcome writes nothing at all, with a dialog up or without one.
+// The file and the moment are still kept per printer, because the start that follows
+// an interruption of the same file within ResumeAfter reads as resumed — that is what
+// happened: the print never stopped.
 //
 // # One start is one print
 //
-// A start is announced once, and the notifier keeps two things per printer in
-// memory to know what "once" means: the file it is running, and when it last
-// announced a start. A start naming the file already running is the same print
-// still going. A start naming a different file moments after an announced start is
-// the pointer flapping rather than two prints. A settle that really ended the print
-// clears both, so the next start is announced however soon it comes, and a settle
-// that named no outcome clears neither, because the print it names is still the one
-// running. The memory dies with the process: a notifier that did not see the start
-// says nothing about it.
-//
-// # Not a queue, and not a send
-//
-// A message this package hands over is written down first, in the module's own
-// store, and that row is removed only when the send itself answered nil. A queue
-// is memory: a restart, a kill or a crash takes whatever was waiting in it, and a
-// notification cannot be recomputed from the next reading the way a board can. So
-// a notification survives the process, and start-up replays the ones that are
-// still news.
+// A start is announced once, and the notifier keeps two things per printer in memory
+// to know what "once" means: the file it is running, and when it last announced a
+// start. A start naming the file already running is the same print still going. A
+// start naming a different file moments after an announced start is the pointer
+// flapping rather than two prints. A settle that really ended the print clears both,
+// so the next start is announced however soon it comes, and a settle that named no
+// outcome clears neither, because the print it names is still the one running. The
+// memory dies with the process: a notifier that did not see the start says nothing
+// about it.
 //
 // # Volume is per chat, and so is a mute
 //
-// A chat chooses everything, errors only or nothing, and may mute one printer
-// without going silent about the rest. Both live in the module's store, keyed by
-// chat, because they change while the module runs and a settings save is a
-// restart.
+// A chat chooses everything, errors only or nothing, and may mute one printer without
+// going silent about the rest. Both live in the module's store, keyed by chat, because
+// they change while the module runs and a settings save is a restart.
 package notify
 
 import (
@@ -112,40 +108,55 @@ const ResumeAfter = 15 * time.Minute
 // later, when the pointer settles.
 const FlapWindow = 2 * time.Minute
 
-// Poster is where a notification goes. *telegram.Queue's send satisfies it
-// through the adapter in main, so this package holds no queue.
+// Line is what a notification has become: an ask that one printer's message be
+// redrawn, because a line has just been written down for it.
 //
-// Send answers as soon as the message is accepted for sending — a queue's
-// enqueue, not the network call — and receipt, when it is not nil, is called
-// once with what the send itself answered. That split is the whole point: a
-// poster that answered nil has promised nothing but a place in a queue, and the
-// only thing that may say a message arrived is the receipt.
-type Poster interface {
-	Send(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, receipt func(error)) error
+// It is one call and it returns at once — the paint is the queue's job, not this
+// goroutine's — and it promises nothing about whether the edit landed. The row in the
+// outbox is what says that: it goes when the message carrying it returned nil, and it
+// is still there when nothing did.
+type Line interface {
+	Notice(chatID int64, deviceID string)
 }
 
-// Outstanding is one notification written down and not yet delivered.
+// LineFor is how long one line is held above a card.
+//
+// A print that started is worth knowing about while somebody is looking at the card,
+// and it is clutter in a message read an hour later. Five minutes is longer than a
+// person takes to glance at a phone and shorter than an evening, and the row carries
+// its own expiry so that a restart cannot lengthen it.
+const LineFor = 5 * time.Minute
+
+// Outstanding is one line written down and not yet shown in the message it belongs to.
 type Outstanding struct {
-	// ID is the row's name in the outbox: a nonce, so the send that finishes
-	// removes the row the send that started made.
-	ID        string
-	ChatID    int64
-	Text      string
-	Kind      string
-	JobID     string
+	// ID is the row's name in the outbox: a nonce, so the paint that finishes removes
+	// the row the write that started made.
+	ID string
+	// ChatID is the chat whose printer message carries it.
+	ChatID int64
+	// DeviceID is the printer whose message it belongs in. It is what makes a row
+	// deliverable now that a notification is an edit: without it there is no message
+	// to put the line in.
+	DeviceID string
+	Text     string
+	Kind     string
+	JobID    string
+	// CreatedAt is when the line was written down, and Until is when it stops being
+	// news.
 	CreatedAt time.Time
+	Until     time.Time
 }
 
-// Outbox is where a notification is kept between being written and being
-// delivered, so a restart is not a silence.
+// Outbox is where a line is kept between being written and being shown, so a restart
+// is not a silence.
 //
 // It is about delivery and never about dedupe: the announced ledger in the store
-// stops an event being announced twice, and this only remembers a message that
-// has not arrived anywhere yet.
+// stops an event being announced twice, and this only remembers a line that has not
+// reached a message yet.
 type Outbox interface {
 	// Keep writes one down and answers the id it was given.
 	Keep(entry Outstanding) (string, error)
-	// Done removes one, after its send returned nil.
+	// Done removes one, after the edit that carried it returned nil.
 	Done(id string) error
 	// Waiting is every row, oldest first.
 	Waiting() []Outstanding
@@ -188,10 +199,10 @@ type Options struct {
 	SpeaksIn func(chatID int64) bool
 }
 
-// Notifier turns events into messages, and decides which chats hear them.
+// Notifier turns events into lines, and decides which chats and printers get them.
 type Notifier struct {
 	options Options
-	poster  Poster
+	line    Line
 	outbox  Outbox
 
 	mu           sync.Mutex
@@ -217,8 +228,10 @@ type interruption struct {
 	at   time.Time
 }
 
-// New builds a notifier over a poster.
-func New(options Options, poster Poster) *Notifier {
+// New builds a notifier. line may be nil, and then a line is written down and nothing
+// is asked to redraw — which is the honest shape of a module with no message to put it
+// in rather than a notifier that pretends to have said something.
+func New(options Options, line Line) *Notifier {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
@@ -245,7 +258,7 @@ func New(options Options, poster Poster) *Notifier {
 
 	return &Notifier{
 		options:     options,
-		poster:      poster,
+		line:        line,
 		outbox:      options.Outbox,
 		attention:   map[string]time.Time{},
 		interrupted: map[string]interruption{},
@@ -254,22 +267,23 @@ func New(options Options, poster Poster) *Notifier {
 	}
 }
 
-// Announce hands one event to every chat that wants it.
+// Announce turns one event into a line for every chat that wants it.
 //
-// It is called on the goroutine reading the event stream, so it never waits: the
-// poster's Send is the queue's non-blocking enqueue.
+// It is called on the goroutine reading the event stream, so it never waits: writing
+// the row is one store write under the store's own lock and the notice is a counter
+// and a wake.
 func (n *Notifier) Announce(held events.Event) {
 	switch held.Kind {
 	case events.JobStarted:
 		line, quiet := n.begin(held)
 		if quiet != "" {
-			n.options.Logf("%s started %q; nothing is announced because %s",
+			n.options.Logf("%s started %q; nothing is said because %s",
 				printer(held), held.File, quiet)
 
 			return
 		}
 
-		n.each(held, VolumeAll, line, buttons(n.options.Code(held.DeviceID)))
+		n.each(held, VolumeAll, line)
 	case events.JobSettled:
 		// A print the host ended without saying how ended is never news. On this
 		// farm it is usually not a print ending at all: the host writes a fresh row
@@ -291,7 +305,7 @@ func (n *Notifier) Announce(held events.Event) {
 			volume = VolumeErrors
 		}
 
-		n.each(held, volume, settled(held), buttons(n.options.Code(held.DeviceID)))
+		n.each(held, volume, settled(held))
 	case events.IssuesChanged:
 		if !held.NeedsPerson() || !n.first(held) {
 			return
@@ -299,18 +313,56 @@ func (n *Notifier) Announce(held events.Event) {
 
 		// The frame often carries the code and no buttons, so the labels come from the
 		// machine's own reading when the frame has none. One decision, made once: the
-		// sentence and the keys under it name the same buttons.
-		labels := n.labels(held)
-
-		n.each(held, VolumeErrors, needsPerson(held, labels),
-			AttentionKeys(n.options.Code(held.DeviceID), labels))
+		// sentence names the buttons the card will show under it.
+		n.each(held, VolumeErrors, needsPerson(held, n.labels(held)))
 	}
 }
 
-// CatchUp sends one line for everything that ended while this module was not
-// listening. It is the only thing a lost cursor produces: not one message per
-// print, which would be indistinguishable from news and would teach the operator
-// to ignore the bot.
+// WentQuiet writes one line for a printer nobody can hear from any more.
+//
+// It is the other half of "is anything wrong": a machine that stopped reporting is not
+// an alert — it is off, or unplugged, or its network went — but a person looking at a
+// chat wants to know why a card has stopped moving. So it is a line and not an alert,
+// it is said once per transition (the caller watches the transitions), and it is
+// gated on `everything`, because a chat that asked for errors only did not ask for a
+// printer being off overnight.
+func (n *Notifier) WentQuiet(deviceID, name string, silent time.Duration) {
+	if strings.TrimSpace(deviceID) == "" {
+		return
+	}
+
+	text := "… " + name + " is not reporting"
+
+	if silent > 0 {
+		text += " · last heard " + duration(silent)
+	}
+
+	for _, chat := range n.options.Chats() {
+		if !admits(n.options.Volume(chat), VolumeAll) {
+			continue
+		}
+
+		if n.options.Muted(chat, deviceID) {
+			n.mu.Lock()
+			n.skipped++
+			n.mu.Unlock()
+
+			continue
+		}
+
+		n.post(chat, deviceID, text, string(events.IssuesChanged), "")
+	}
+}
+
+// CatchUp writes one line for everything that ended while this module was not
+// listening. It is the only thing a lost cursor produces: not one message per print,
+// which would be indistinguishable from news and would teach the operator to ignore
+// the bot.
+//
+// The line is about the farm rather than about one machine, so it goes in the console:
+// it is the one message every chat holds, and a printer whose card happens to be the
+// one somebody is reading is not the right place for "three prints ended while I was
+// offline".
 func (n *Notifier) CatchUp(from, to time.Time, jobs []deviceapi.Job) {
 	if len(jobs) == 0 {
 		return
@@ -323,14 +375,13 @@ func (n *Notifier) CatchUp(from, to time.Time, jobs []deviceapi.Job) {
 			continue
 		}
 
-		n.post(chat, text, nil, KindCatchUp, "")
+		n.post(chat, "", text, string(KindCatchUp), "")
 	}
 }
 
-// each sends one message to every chat whose volume admits it and which has not
-// muted this printer. markup is what the message carries under it, decided by the
-// caller: the standard two keys, or the machine's own dialog buttons.
-func (n *Notifier) each(held events.Event, least, text string, markup *telegram.InlineKeyboardMarkup) {
+// each writes one line for every chat whose volume admits it and which has not muted
+// this printer.
+func (n *Notifier) each(held events.Event, least, text string) {
 	if len(n.options.Chats()) == 0 {
 		n.warnNoChat()
 
@@ -350,16 +401,16 @@ func (n *Notifier) each(held events.Event, least, text string, markup *telegram.
 			continue
 		}
 
-		n.post(chat, text, markup, held.Kind, held.JobID)
+		n.post(chat, held.DeviceID, text, string(held.Kind), held.JobID)
 	}
 }
 
-// warnNoChat says once that an announcement had nobody to go to.
+// warnNoChat says once that a line had nobody to go to.
 //
-// It is a log line and not a message because there is nowhere to send it. The
-// state it describes is an install the bot has never been spoken to in, or one
-// that reached a farmer before a private chat could be bound; saying it once per
-// event would be noise on top of silence.
+// It is a log line and not a message because there is nowhere to send it. The state it
+// describes is an install the bot has never been spoken to in, or one that reached a
+// farmer before a chat could be bound; saying it once per event would be noise on top
+// of silence.
 func (n *Notifier) warnNoChat() {
 	n.mu.Lock()
 	warned := n.warnedNoChat
@@ -370,31 +421,31 @@ func (n *Notifier) warnNoChat() {
 		return
 	}
 
-	n.options.Logf("nothing could be announced: no chat is registered as a place this bot speaks. Send /start in the chat that should be told")
+	n.options.Logf("nothing could be written down: no chat is registered as a place this bot speaks. Send /start in the chat that should be told")
 }
 
-// post writes one notification down and hands it over.
+// post writes one line down and asks for the message that will carry it.
 //
-// The order is the point. The row is written before the message is offered to the
-// queue, because a queue is memory: between the two there is a moment where the
-// only copy of the message is in this process, and a kill in that moment loses it
-// for ever. A store that cannot be written does not swallow the notification — an
-// install with no data directory still has to work — so the failure is one line
-// and the send goes ahead.
-func (n *Notifier) post(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, kind events.Kind, jobID string) {
-	if n.poster == nil {
-		return
-	}
+// The order is the point. The row is written before anything is asked to redraw,
+// because a paint is memory: between the two there is a moment where the only copy of
+// the line is in this process's hand, and a kill in that moment loses it for ever. A
+// store that cannot be written does not swallow the line — an install with no data
+// directory still has to work — so the failure is one line in the log and the notice
+// goes ahead, which draws the card without the news.
+func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
+	now := n.options.Now().UTC()
 
 	id := ""
 
 	if n.outbox != nil {
 		kept, err := n.outbox.Keep(Outstanding{
 			ChatID:    chatID,
+			DeviceID:  deviceID,
 			Text:      text,
-			Kind:      string(kind),
+			Kind:      kind,
 			JobID:     jobID,
-			CreatedAt: n.options.Now().UTC(),
+			CreatedAt: now,
+			Until:     now.Add(LineFor),
 		})
 		if err != nil {
 			n.warnOutbox(err)
@@ -403,58 +454,27 @@ func (n *Notifier) post(chatID int64, text string, markup *telegram.InlineKeyboa
 		}
 	}
 
-	n.hand(chatID, text, markup, id)
-}
-
-// hand offers one message to the poster, with the receipt that writes it off.
-func (n *Notifier) hand(chatID int64, text string, markup *telegram.InlineKeyboardMarkup, id string) {
-	err := n.poster.Send(chatID, text, markup, func(err error) { n.settled(id, chatID, text, err) })
-	if err != nil {
-		// The row stays: it is still undelivered, and the next start asks again.
-		n.options.Logf("a notification to chat %d was not queued: %v", chatID, err)
-
-		return
-	}
-
-	// Queued, and nothing more. A message that is in a queue is not in a chat, and
-	// saying it had been sent is what hid a lost print for two hours on 2026-12-02.
-	n.options.Logf("queued for chat %d: %s", chatID, clipText(text, 80))
-}
-
-// settled is the receipt: what the send itself answered, once it had been tried.
-//
-// It is called on the queue's goroutine, after the attempt, and it is the only
-// place in this module that may say a message arrived.
-func (n *Notifier) settled(id string, chatID int64, text string, err error) {
-	if err != nil {
-		n.mu.Lock()
-		n.failed++
-		n.mu.Unlock()
-
-		// The row stays, which is the whole of the durability: a 429 for the next
-		// three hours is a message that waits three hours or a restart, and it is
-		// not a message that is gone.
-		n.options.Logf("could not deliver to chat %d: %s (%v)", chatID, clipText(text, 80), err)
-
-		return
-	}
-
-	if id != "" && n.outbox != nil {
-		if err := n.outbox.Done(id); err != nil {
-			n.options.Logf("chat %d has the message, but the record of it could not be cleared: %v", chatID, err)
-		}
+	if n.line != nil {
+		n.line.Notice(chatID, deviceID)
 	}
 
 	n.mu.Lock()
 	n.sent++
 	n.mu.Unlock()
 
-	n.options.Logf("delivered to chat %d: %s", chatID, clipText(text, 80))
+	if id == "" {
+		n.options.Logf("written for chat %d and printer %q, with nowhere durable to keep it: %s",
+			chatID, deviceID, clipText(text, 80))
+
+		return
+	}
+
+	n.options.Logf("written for chat %d and printer %q: %s", chatID, deviceID, clipText(text, 80))
 }
 
-// warnOutbox says once that a notification could not be written down, and the
-// message goes anyway. Once, because a broken directory fails every message and
-// one line per print is a log nobody reads.
+// warnOutbox says once that a line could not be written down, and the notice goes
+// anyway. Once, because a broken directory fails every line and one log line per print
+// is a log nobody reads.
 func (n *Notifier) warnOutbox(err error) {
 	n.mu.Lock()
 	warned := n.warnedOutbox
@@ -465,35 +485,37 @@ func (n *Notifier) warnOutbox(err error) {
 		return
 	}
 
-	n.options.Logf("a notification could not be written down before it was sent, so a restart will lose it: %v", err)
+	n.options.Logf("a line could not be written down before it was drawn, so a restart will lose it: %v", err)
 }
 
-// ResumeWindow is how old an undelivered notification may be and still be news.
+// ResumeWindow is how old a line may be and still be news.
 //
-// Six hours is longer than a rate limit (Telegram's longest measured here was
-// three) and shorter than a night: a print that finished at 15:15 is worth saying
-// at 21:00, and a print that finished at 15:15 is not worth saying at breakfast.
+// Six hours is longer than a rate limit (Telegram's longest measured here was three)
+// and shorter than a night: a print that finished at 15:15 is worth saying at 21:00,
+// and a print that finished at 15:15 is not worth saying at breakfast. It is longer
+// than LineFor on purpose: this is the row a process died holding, which was news when
+// it was written, and the paint that finally carries it is the one that decides
+// whether the line it draws is still inside its own window.
 const ResumeWindow = 6 * time.Hour
 
 // KindCatchUp is what the outbox records for the one line a lost cursor earns.
 const KindCatchUp events.Kind = "catch_up"
 
-// Resume enqueues every notification this module wrote down and never delivered,
-// and answers how many went back in the queue and how many were too old.
+// Resume asks for every line this module wrote down and never showed, and answers how
+// many were asked for and how many were too old to be news at all.
 //
 // It runs once, at start-up, after the store is open and before anything else is
-// announced. A replayed message carries no buttons: the message is the record,
-// and a button is drawn against the screen and the print it was drawn against,
-// which a restart cannot promise. The queue's own cooldown still holds — a bot
-// Telegram asked to wait waits, and the replayed message waits with everything
-// else.
+// announced. A replayed line is not drawn here: the notice asks the painter, the
+// painter composes the line above the card from the row, and the row goes when that
+// edit returned nil. A row whose own window has passed is dropped instead of drawn,
+// because a line is held for a few minutes and a restart in the middle of the night
+// must not put last night's print above this morning's card.
 //
-// A kill in the instant between the send returning and the row being removed
-// replays one message twice. That is the deliberate half of the trade: a
-// duplicate is a message somebody reads twice, and a lost print is one they never
-// read at all.
+// A kill in the instant between the edit returning and the row being removed draws one
+// line twice. That is the deliberate half of the trade: a duplicate is a line somebody
+// reads twice, and a lost print is one they never read at all.
 func (n *Notifier) Resume() (replayed, dropped int) {
-	if n.outbox == nil || n.poster == nil {
+	if n.outbox == nil {
 		return 0, 0
 	}
 
@@ -504,28 +526,31 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 			dropped++
 
 			if err := n.outbox.Done(held.ID); err != nil {
-				n.options.Logf("a notification to a chat this bot no longer speaks in could not be dropped: %v", err)
+				n.options.Logf("a line for a chat this bot no longer speaks in could not be dropped: %v", err)
 			}
 
 			continue
 		}
 
-		if now.Sub(held.CreatedAt) > ResumeWindow {
+		if now.Sub(held.CreatedAt) > ResumeWindow || (!held.Until.IsZero() && !now.Before(held.Until)) {
 			dropped++
 
 			if err := n.outbox.Done(held.ID); err != nil {
-				n.options.Logf("an old notification to chat %d could not be dropped: %v", held.ChatID, err)
+				n.options.Logf("an old line for chat %d could not be dropped: %v", held.ChatID, err)
 			}
 
 			continue
 		}
 
-		n.hand(held.ChatID, held.Text, nil, held.ID)
+		if n.line != nil {
+			n.line.Notice(held.ChatID, held.DeviceID)
+		}
+
 		replayed++
 	}
 
 	if dropped > 0 {
-		n.options.Logf("%d notification(s) were too old to be news and were dropped", dropped)
+		n.options.Logf("%d line(s) were too old to be news and were dropped", dropped)
 	}
 
 	return replayed, dropped
@@ -753,26 +778,27 @@ func buttons(code string) *telegram.InlineKeyboardMarkup {
 // slivers, so the keys are dealt out three at a time in the machine's own order.
 const DialogPerRow = 3
 
-// AttentionKeys is the machine's own buttons, in the machine's order, under the
-// message that says the printer is asking.
+// DialogKeys is the machine's own buttons as rows of a message's keyboard, in the
+// machine's order, three to a row.
 //
-// Nothing here is keyed by fault code. A dialog carries its buttons and they are
-// read out of it: the sheet question offers Retry, Ignore and Abort and the filament
+// Nothing here is keyed by fault code. A dialog carries its buttons and they are read
+// out of it: the sheet question offers Retry, Ignore and Abort and the filament
 // question offers Change, Ok and Abort because the firmware says so, and a table in
 // this package that named them would be a second source of truth that goes stale on
-// the next firmware. What the code decides is the sentence in the message, and that
-// is internal/faults.
+// the next firmware. What the code decides is the sentence above them, and that is
+// internal/faults.
 //
-// A dq payload names the printer by its short code and the button by its place in
-// the list: the label is not bounded and callback_data is 64 bytes. The label is what
-// a person reads and the index is what travels, so a long label costs the button
+// A dq payload names the printer by its short code and the button by its place in the
+// list: the label is not bounded and callback_data is 64 bytes. The label is what a
+// person reads and the index is what travels, so a long label costs the button
 // nothing.
 //
-// The card and the mute stay underneath. A dialog gives a person a way to answer the
-// machine; it does not take away the way back to the printer or the way to silence it.
-func AttentionKeys(code string, labels []string) *telegram.InlineKeyboardMarkup {
+// It is exported because the printer's own message draws them now: a card that shows a
+// machine asking something carries the keys that answer it, and the card's own keys
+// stay underneath.
+func DialogKeys(code string, labels []string) [][]telegram.InlineKeyboardButton {
 	if code == "" || len(labels) == 0 {
-		return buttons(code)
+		return nil
 	}
 
 	row := make([]telegram.InlineKeyboardButton, 0, DialogPerRow)
@@ -801,6 +827,17 @@ func AttentionKeys(code string, labels []string) *telegram.InlineKeyboardMarkup 
 		rows = append(rows, row)
 	}
 
+	return rows
+}
+
+// AttentionKeys is the machine's own buttons with the card and the mute underneath,
+// for the two screens that still draw a question of their own: the confirmation that
+// says the question changed, and the Cancel that puts it back.
+//
+// The card and the mute stay because a dialog gives a person a way to answer the
+// machine; it does not take away the way back to the printer or the way to silence it.
+func AttentionKeys(code string, labels []string) *telegram.InlineKeyboardMarkup {
+	rows := DialogKeys(code, labels)
 	if len(rows) == 0 {
 		return buttons(code)
 	}

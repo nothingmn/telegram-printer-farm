@@ -11,11 +11,11 @@ import (
 
 // savedView gives a chat a board message that already exists, which is the state
 // every repaint runs in after the first one.
-func savedView(t *testing.T, h *harness, chatID, messageID int64) {
+func savedView(t *testing.T, h *harness, chatID int64, device string, messageID int64) {
 	t.Helper()
 
 	if err := h.store.Update(func(doc *store.Document) error {
-		doc.SetView(store.View{ChatID: chatID, MessageID: messageID, Screen: store.ScreenFleet})
+		doc.SetView(store.View{ChatID: chatID, MessageID: messageID, Screen: store.ScreenFleet, Device: device})
 
 		return nil
 	}); err != nil {
@@ -28,11 +28,11 @@ func savedView(t *testing.T, h *harness, chatID, messageID int64) {
 // posting a fresh copy — three card messages for one print, none of them news.
 func TestATimedOutEditPostsNothing(t *testing.T) {
 	h := newHarness(t)
-	savedView(t, h, 105, 41)
+	savedView(t, h, 105, "", 41)
 
 	h.sender.editFail = context.DeadlineExceeded
 
-	err := h.chat.Board.Paint(105, Static(Page{Text: "Hermes MK4 — printing", Keys: nil}))
+	err := h.chat.Board.Paint(105, "", Static(Page{Text: "Hermes MK4 — printing", Keys: nil}))
 	if err == nil {
 		t.Fatalf("a timed-out edit was reported as a success")
 	}
@@ -41,7 +41,7 @@ func TestATimedOutEditPostsNothing(t *testing.T) {
 		t.Fatalf("%d messages were posted because an edit timed out", len(h.sender.sent))
 	}
 
-	view, known := h.chat.Board.View(105)
+	view, known := h.chat.Board.View(105, "")
 	if !known || view.MessageID != 41 {
 		t.Fatalf("the board forgot which message it owns: %+v", view)
 	}
@@ -50,7 +50,7 @@ func TestATimedOutEditPostsNothing(t *testing.T) {
 // TestADeletedBoardIsReplaced: the one failure that does justify a new message.
 func TestADeletedBoardIsReplaced(t *testing.T) {
 	h := newHarness(t)
-	savedView(t, h, 105, 41)
+	savedView(t, h, 105, "", 41)
 
 	h.sender.editFail = &telegram.APIError{
 		Method:      "editMessageText",
@@ -58,7 +58,7 @@ func TestADeletedBoardIsReplaced(t *testing.T) {
 		Description: "Bad Request: message to edit not found",
 	}
 
-	if err := h.chat.Board.Paint(105, Static(Page{Text: "Hermes MK4 — printing"})); err != nil {
+	if err := h.chat.Board.Paint(105, "", Static(Page{Text: "Hermes MK4 — printing"})); err != nil {
 		t.Fatalf("a deleted board was not replaced: %v", err)
 	}
 
@@ -66,7 +66,7 @@ func TestADeletedBoardIsReplaced(t *testing.T) {
 		t.Fatalf("%d messages were posted, want exactly 1", len(h.sender.sent))
 	}
 
-	view, _ := h.chat.Board.View(105)
+	view, _ := h.chat.Board.View(105, "")
 	if view.MessageID == 41 {
 		t.Fatalf("the board still points at the message that no longer exists")
 	}
@@ -75,7 +75,7 @@ func TestADeletedBoardIsReplaced(t *testing.T) {
 // TestARefusedEditStillReplaces: a 429 or a 500 is transient and must not post.
 func TestARefusedEditStillReplaces(t *testing.T) {
 	h := newHarness(t)
-	savedView(t, h, 105, 41)
+	savedView(t, h, 105, "", 41)
 
 	h.sender.editFail = &telegram.APIError{
 		Method:      "editMessageText",
@@ -84,7 +84,7 @@ func TestARefusedEditStillReplaces(t *testing.T) {
 		RetryAfter:  5,
 	}
 
-	if err := h.chat.Board.Paint(105, Static(Page{Text: "Hermes MK4 — printing"})); err == nil {
+	if err := h.chat.Board.Paint(105, "", Static(Page{Text: "Hermes MK4 — printing"})); err == nil {
 		t.Fatalf("a rate-limited edit was reported as a success")
 	}
 
@@ -97,17 +97,17 @@ func TestARefusedEditStillReplaces(t *testing.T) {
 // spending the chat's edit a second on bytes nobody can see change.
 func TestAnUnchangedBoardStaysOneMessage(t *testing.T) {
 	h := newHarness(t)
-	savedView(t, h, 105, 41)
+	savedView(t, h, 105, "", 41)
 
 	page := Static(Page{Text: "Hermes MK4 — printing"})
 
-	if err := h.chat.Board.Paint(105, page); err != nil {
+	if err := h.chat.Board.Paint(105, "", page); err != nil {
 		t.Fatalf("paint: %v", err)
 	}
 
 	before := len(h.sender.edits)
 
-	if err := h.chat.Board.Paint(105, page); err != nil {
+	if err := h.chat.Board.Paint(105, "", page); err != nil {
 		t.Fatalf("paint again: %v", err)
 	}
 
