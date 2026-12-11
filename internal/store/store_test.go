@@ -856,51 +856,35 @@ func TestTheQuietWindowSurvivesARestart(t *testing.T) {
 	}
 }
 
-// TestAReturnClosesTheAbsenceThatWasMentioned pairs the two lines: an absence that was told
-// to the chats ends with a line saying the printer answers again, and an absence nobody was
-// told about ends with nothing.
-func TestAReturnClosesTheAbsenceThatWasMentioned(t *testing.T) {
+// TestAReturnIsMentionedOnceInEightHours mirrors the departure rule for the other direction:
+// a printer that answers again is mentioned once, whatever it did in between, and a machine
+// whose absence was never mentioned still gets its return — the operator power-cycling a
+// printer wants to be told it came back, not to read silence because the module happened to
+// start after it left.
+func TestAReturnIsMentionedOnceInEightHours(t *testing.T) {
 	doc := store.Document{SchemaVersion: store.Version}
-	at := time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
 	window := 8 * time.Hour
 
-	if doc.BackDue("0ddba11c") {
-		t.Fatal("a printer nothing was said about cannot be reported back")
+	if !doc.BackDue("0ddba11c", at, window) {
+		t.Fatal("the first return after an absence was not mentioned")
 	}
 
-	doc.MarkToldQuiet("0ddba11c", at)
+	doc.MarkToldBack("0ddba11c", at)
 
-	if !doc.BackDue("0ddba11c") {
-		t.Fatal("a printer whose absence was mentioned did not get its return")
+	if doc.BackDue("0ddba11c", at.Add(time.Minute), window) {
+		t.Fatal("the same return was mentioned twice")
 	}
 
-	doc.MarkToldBack("0ddba11c", at.Add(time.Minute))
+	// A wobble is one story: away and back and away and back, and only the first return is
+	// worth a line.
+	doc.MarkToldQuiet("0ddba11c", at.Add(10*time.Minute))
 
-	if doc.BackDue("0ddba11c") {
-		t.Fatal("the same absence was closed twice")
+	if doc.BackDue("0ddba11c", at.Add(11*time.Minute), window) {
+		t.Fatal("a wobble inside the window was mentioned again")
 	}
 
-	// A second absence inside the quiet window is silent, so its return must be silent too:
-	// one story, two lines, then nothing while the machine wobbles.
-	silent := at.Add(3 * time.Hour)
-
-	if doc.QuietDue("0ddba11c", silent, window) {
-		t.Fatal("a printer inside its quiet window was mentioned again")
-	}
-
-	// Eight hours on, the next absence is news, and its return closes it.
-	later := at.Add(window + time.Hour)
-	if !doc.QuietDue("0ddba11c", later, window) {
-		t.Fatal("a printer away for nine hours is still silent")
-	}
-
-	doc.MarkToldQuiet("0ddba11c", later)
-
-	if !doc.BackDue("0ddba11c") {
-		t.Fatal("the second absence was mentioned and its return was not")
-	}
-
-	if len(doc.Announced) != 2 {
-		t.Fatalf("the ledger holds %d rows, want one for each kind", len(doc.Announced))
+	if !doc.BackDue("0ddba11c", at.Add(window), window) {
+		t.Fatal("a printer that came back eight hours later was still silent")
 	}
 }

@@ -2066,25 +2066,24 @@ func (d Document) lastTold(deviceID, kind string) (time.Time, bool) {
 	return newest, found
 }
 
-// BackDue reports whether a printer answering again may be told to the chats: true when its
-// absence was mentioned and has not been closed yet. The two halves are one story, so a
-// return with no announced absence behind it — a first reading after a restart, or a wobble
-// already inside the quiet window — says nothing.
-func (d Document) BackDue(deviceID string) bool {
+// BackDue reports whether a printer that was away may be told to the chats that it is
+// answering again. The rule mirrors the departure: once per eight hours, whatever the machine
+// does in between.
+//
+// It does not require that the departure was announced. A printer that was already away when
+// the module started has no departure line to close, and a person who power-cycled the
+// machine still wants to be told it came back.
+func (d Document) BackDue(deviceID string, at time.Time, window time.Duration) bool {
 	if deviceID == "" {
 		return false
 	}
 
-	lost, known := d.lastTold(deviceID, KindQuiet)
+	told, known := d.lastTold(deviceID, KindBack)
 	if !known {
-		return false
+		return true
 	}
 
-	if back, paired := d.lastTold(deviceID, KindBack); paired && !back.Before(lost) {
-		return false
-	}
-
-	return true
+	return at.Sub(told) >= window
 }
 
 // MarkToldBack records that the chats were told a printer is reporting again.

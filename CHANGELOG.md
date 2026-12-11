@@ -7,6 +7,15 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.10 - 2026-12-11
+
+### Fixed
+
+- A printer that answers again is mentioned even when its absence was never mentioned. A
+  machine already away when the module started has no departure line to close, and
+  power-cycling it should still earn "reporting again" rather than silence. Both directions
+  now share one rule: once per printer per eight hours, whatever it does in between.
+
 ## 0.3.9 - 2026-12-11
 
 ### Changed

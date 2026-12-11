@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.3.9")
+	release = extension.Version("0.3.10")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -293,6 +293,7 @@ type app struct {
 	// there is the record and this is left alone.
 	quietMu sync.Mutex
 	quiet   map[string]time.Time
+	back    map[string]time.Time
 }
 
 // start builds one running module and starts its goroutines.
@@ -302,6 +303,7 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		startedAt: time.Now(),
 		done:      make(chan struct{}),
 		quiet:     map[string]time.Time{},
+		back:      map[string]time.Time{},
 	}
 
 	st, err := store.Open(grants.Data)
@@ -728,21 +730,20 @@ func (a *app) quietDue(deviceID string, at time.Time) bool {
 
 // backDue reports whether a printer answering again may be told to the chats. It is true
 // only when the absence behind it was mentioned and has not been closed.
-func (a *app) backDue(deviceID string) bool {
+func (a *app) backDue(deviceID string, at time.Time) bool {
 	if a.store != nil {
-		return a.store.Doc().BackDue(deviceID)
+		return a.store.Doc().BackDue(deviceID, at, quietWindow)
 	}
 
 	a.quietMu.Lock()
 	defer a.quietMu.Unlock()
 
-	told, known := a.quiet[deviceID]
+	told, known := a.back[deviceID]
 
-	return known && !told.IsZero()
+	return !known || at.Sub(told) >= quietWindow
 }
 
-// toldBack records that the return was mentioned, and forgets the absence under it so the
-// next departure is a fresh story rather than a duplicate.
+// toldBack records that the return was mentioned.
 func (a *app) toldBack(deviceID string, at time.Time) {
 	if a.store != nil {
 		if err := a.store.Update(func(doc *store.Document) error {
@@ -757,7 +758,7 @@ func (a *app) toldBack(deviceID string, at time.Time) {
 	}
 
 	a.quietMu.Lock()
-	delete(a.quiet, deviceID)
+	a.back[deviceID] = at
 	a.quietMu.Unlock()
 }
 
@@ -814,7 +815,7 @@ func (a *app) logContact(held []fleet.Event) {
 			// silent stays silent, because a "back" nobody was told about is noise.
 			at := time.Now().UTC()
 
-			if a.notifier != nil && a.backDue(event.DeviceID) {
+			if a.notifier != nil && a.backDue(event.DeviceID, at) {
 				a.notifier.ReportingAgain(event.DeviceID, name)
 				a.toldBack(event.DeviceID, at)
 			}
