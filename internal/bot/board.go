@@ -48,7 +48,13 @@ type Board struct {
 	client Sender
 	lines  Lines
 	now    func() time.Time
-	logf   func(format string, args ...any)
+
+	// NewsAsMessage reports whether this chat receives its news as messages of its own. When it
+	// does, the same sentence must not also be drawn as a line above the card: the operator read
+	// "the filament doesn't match..." twice for one dialog, once as the message that buzzed and
+	// once above the card. Nil keeps every chat on lines, which is what a group wants.
+	NewsAsMessage func(chatID int64) bool
+	logf          func(format string, args ...any)
 
 	// shown is the fingerprint of the bytes each message last drew.
 	//
@@ -430,6 +436,12 @@ func (b *Board) pin(ctx context.Context, chatID, messageID int64) {
 	}
 }
 
+// newsByMessage reports whether this chat is sent its news as messages, which is what decides
+// whether a line belongs above the screen as well.
+func (b *Board) newsByMessage(chatID int64) bool {
+	return b.NewsAsMessage != nil && b.NewsAsMessage(chatID)
+}
+
 // liveLine is one line this process has drawn on one message, and when it stops being
 // news.
 type liveLine struct {
@@ -447,7 +459,7 @@ func (b *Board) composed(chatID int64, device string, page Page) (string, string
 
 	var carried []string
 
-	if b.lines != nil {
+	if b.lines != nil && !b.newsByMessage(chatID) {
 		// The screen has the room the news does not: a message is 4096 characters and a
 		// fleet of ten printers is close to it, so the block is measured against what
 		// the screen left rather than added and sent to be refused.

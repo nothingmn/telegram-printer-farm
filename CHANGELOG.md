@@ -7,6 +7,14 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.4 - 2026-12-11
+
+### Changed
+
+- A piece of news is said once in a one-to-one chat. It arrives as the message that buzzes, and it is no
+  longer also drawn as a line above the printer's card, which is what made one filament dialog read twice
+  in the chat. A group is unchanged: it has no messages, so the line above the card is where its news lives.
+
 ## 0.4.3 - 2026-12-11
 
 ### Fixed

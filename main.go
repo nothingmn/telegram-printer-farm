@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.4.3")
+	release = extension.Version("0.4.4")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -394,6 +394,15 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		// line and draws the card alone.
 		if next.store != nil {
 			next.board.WithLines(storeLines{next.store})
+
+			// A one-to-one chat is sent its news as messages, so nothing is drawn above the card as
+			// well: one event, said once. A group keeps the board's lines, because that is where its
+			// news lives.
+			next.board.NewsAsMessage = func(chatID int64) bool {
+				kind := next.store.Doc().ChatKind(chatID)
+
+				return kind == "" || kind == "private"
+			}
 		}
 
 		// What this process remembers about the verbs it has sent: the wait a card

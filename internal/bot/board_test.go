@@ -3,7 +3,9 @@ package bot
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nothingmn/telegram-printer-farm/internal/store"
 	"github.com/nothingmn/telegram-printer-farm/internal/telegram"
@@ -121,3 +123,36 @@ func TestAnUnchangedBoardStaysOneMessage(t *testing.T) {
 }
 
 var _ = errors.Is
+
+// storedLines is a Lines that answers with one row, whatever it is asked.
+type storedLines struct{ text string }
+
+func (s storedLines) Pending(int64, string, time.Time) []store.Outbox {
+	return []store.Outbox{{ID: "row-1", Text: s.text}}
+}
+
+func (s storedLines) Done([]string) error { return nil }
+
+// TestAPrivateChatsCardDoesNotRepeatTheNewsItWasSent is the operator's paste: one dialog, and the same
+// sentence twice — once as the message that arrived and once drawn above the card. A chat that is sent
+// its news as messages carries none of it above the card; a group, which is sent none, carries it all.
+func TestAPrivateChatsCardDoesNotRepeatTheNewsItWasSent(t *testing.T) {
+	page := Page{Screen: store.ScreenCard, Device: "abc", Text: "Hermes MK4 — attention"}
+
+	board := NewBoard(nil, nil, nil, nil)
+	board.WithLines(storedLines{text: "⚠ Hermes MK4 needs you · the filament doesn't match (13805)"})
+
+	board.NewsAsMessage = func(int64) bool { return true }
+
+	text, _, _ := board.composed(42, "abc", page)
+	if strings.Contains(text, "needs you") {
+		t.Fatalf("a private chat's card repeats the news it was sent as a message: %q", text)
+	}
+
+	board.NewsAsMessage = func(int64) bool { return false }
+
+	text, _, _ = board.composed(-100, "abc", page)
+	if !strings.Contains(text, "needs you") {
+		t.Fatalf("a group's card lost the news that only a line can carry: %q", text)
+	}
+}
