@@ -632,3 +632,33 @@ func TestAStopThatIsNotAcknowledgedNamesPrintingAndKeepsTheCost(t *testing.T) {
 		t.Fatalf("the card blames this module for what the printer is doing:\n%s", text)
 	}
 }
+
+// TestAVerbThePrinterIgnoredOffersAWayOut is the operator's report: he pressed Resume twice, the
+// host accepted both, and the printer stayed paused with nothing on the card but Stop. A verb this
+// module sent, accepted, and never acted on is a wedged machine seen from the other side.
+func TestAVerbThePrinterIgnoredOffersAWayOut(t *testing.T) {
+	h := newHarness(t)
+	h.withControl()
+
+	h.withPrinter("abc", "PAUSED", pauseCaps...)
+
+	now := time.Now().UTC()
+	h.chat.Outstanding.Note("abc", VerbResume, "PAUSED", now.Add(-WedgeWindow-time.Minute))
+
+	snapshot := h.chat.Farm.Snapshots()[0]
+
+	if facts := h.chat.Outstanding.Facts(snapshot, now); !facts.Stuck {
+		t.Fatalf("a printer that accepted resume and stayed paused does not look stuck: %+v", facts)
+	}
+
+	// And a printer that was just told something is not stuck yet.
+	fresh := newHarness(t)
+	fresh.withControl()
+
+	fresh.withPrinter("abc", "PAUSED", pauseCaps...)
+	fresh.chat.Outstanding.Note("abc", VerbResume, "PAUSED", now)
+
+	if facts := fresh.chat.Outstanding.Facts(fresh.chat.Farm.Snapshots()[0], now); facts.Stuck {
+		t.Fatalf("a press sent a moment ago already looks wedged: %+v", facts)
+	}
+}

@@ -624,6 +624,9 @@ func cardActions(snapshot printer.Snapshot, device deviceapi.Device, guard *Guar
 		keys = append(keys, btn("Stop", "st:"+code))
 	}
 
+	// Reset is offered on this module's own reading of a stuck machine, and only where the
+	// printer declares the verb. The platform's state table does not carry reset_printer, so the
+	// guard cannot answer for it; the capability check is what can.
 	if facts.Stuck && holds(device.Capabilities, VerbReset) {
 		keys = append(keys, btn("Reset", "rq:"+code))
 	}

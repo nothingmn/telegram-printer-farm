@@ -232,3 +232,34 @@ func TestHistoryIsOneCallForEveryPrinter(t *testing.T) {
 		t.Fatalf("the read asks for %d prints, want 10", sent.Limit)
 	}
 }
+
+// TestAPrinterThatStopsWhileFinishedIsStillLost is the operator's own test: he stopped a print,
+// unplugged the network for two minutes, and heard nothing — then a "reporting again" with no
+// absence in front of it, because a printer whose last word is terminal was not allowed to be lost.
+//
+// A session closing is a fact about the machine being there, not about the print.
+func TestAPrinterThatStopsWhileFinishedIsStillLost(t *testing.T) {
+	before := map[string]printer.Snapshot{
+		"abc": snapshot("abc", true, false, true, printer.StateFinished),
+	}
+
+	events := Derive(before, []printer.Snapshot{snapshot("abc", false, true, true, printer.StateFinished)}, time.Now())
+
+	if len(events) != 1 || events[0].Kind != Lost {
+		t.Fatalf("a finished printer that dropped produced %+v, want one Lost", events)
+	}
+}
+
+// TestAFinishedPrinterThatGoesQuietWhileConnectedIsNotLost holds the other half, which is why the
+// old rule existed: a connected machine that has nothing to say is idle, not gone.
+func TestAFinishedPrinterThatGoesQuietWhileConnectedIsNotLost(t *testing.T) {
+	before := map[string]printer.Snapshot{
+		"abc": snapshot("abc", true, false, true, printer.StateFinished),
+	}
+
+	events := Derive(before, []printer.Snapshot{snapshot("abc", true, true, true, printer.StateFinished)}, time.Now())
+
+	if len(events) != 0 {
+		t.Fatalf("an idle finished printer produced %+v, want nothing", events)
+	}
+}

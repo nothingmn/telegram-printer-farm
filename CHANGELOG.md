@@ -7,6 +7,18 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.6 - 2026-12-11
+
+### Fixed
+
+- A printer that drops is announced as not reporting whatever its last word was. A machine that had
+  finished or been stopped was never announced as gone, so unplugging it produced silence for as long as
+  it was away and then a bare "reporting again" with no absence in front of it. A connected printer whose
+  readings merely stop moving is still not announced — that is an idle machine, not a missing one.
+- A verb the printer accepted and did not act on now counts as a stuck machine, and Reset is offered
+  where the printer declares it. Resume was accepted twice while the machine stayed paused, and the card
+  offered nothing but Stop.
+
 ## 0.4.5 - 2026-12-11
 
 ### Changed

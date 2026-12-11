@@ -192,6 +192,14 @@ func (o *Outstanding) stuck(snapshot printer.Snapshot, at time.Time) bool {
 		return false
 	}
 
+	// A verb this module sent, which the host accepted, and which the printer has not acted on
+	// after the wedge window, is the same stuck machine seen from the other side. The operator
+	// pressed Resume twice, the host answered OK both times, and the printer stayed paused with no
+	// way out offered but Stop.
+	if held, waiting := o.waiting[snapshot.ID]; waiting && at.Sub(held.at) >= WedgeWindow {
+		return true
+	}
+
 	word := snapshot.Word()
 	if !word.Known || !sameWord(word.Value, printer.StatePrinting) {
 		return false

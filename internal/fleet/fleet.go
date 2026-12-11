@@ -122,10 +122,16 @@ func Derive(previous map[string]printer.Snapshot, next []printer.Snapshot, at ti
 func contact(before, after printer.Snapshot) (Kind, bool) {
 	switch {
 	case before.Connected && !after.Connected:
-		if !after.Terminal() {
-			return Lost, true
-		}
+		// Contact lost is contact lost, whatever the machine's last word was. This used to be
+		// suppressed for a printer that had finished or been stopped, on the reasoning that a
+		// print ending is not an alert — but the operator unplugged a stopped printer and heard
+		// nothing for two minutes, then a "reporting again" with no absence in front of it. The
+		// session closing is a fact about the machine being there, not about the print.
+		return Lost, true
 	case before.Connected && after.Connected && !before.Stale && after.Stale:
+		// A connected printer whose readings stop moving is the idle case: a finished machine
+		// publishes nothing, and calling that "not reporting" every time a print ends is the
+		// noise the old rule was written to prevent.
 		if !after.Terminal() {
 			return Lost, true
 		}
