@@ -125,18 +125,30 @@ version keeps running while everything looks deployed, which is why the version 
 
 ## 5. What is deployed, and how that was proved
 
-The live instance runs **0.3.2**, built from commit `c7f024a` and deployed 2026-12-11. Read back
-after the restart: `/status` answered `version: 0.3.2`, the core logged
-`telegram-printer-farm 0.3.2 is serving on stdio as pid 40` with `plugin_version=0.3.2`, readiness
-`ready=true serving=7 declared=7`, `polling: true`, `offset_persisted: true`, `commands: 6`,
-`poll_failing: false`, queue `Sent 10 · Failed 0 · Refused 0 · Pending 0`.
+The live instance runs **0.3.3**, built from commit `e9e13f7` and deployed 2026-12-11. Read back
+after the restart: the core logged `telegram-printer-farm 0.3.3 is serving on stdio as pid 15` with
+`plugin_version=0.3.3`, readiness `ready=true serving=7 declared=7`, and `/status` answered
+`version: 0.3.3`, `polling: true`, `offset_persisted: true`, `commands: 6`, `poll_failing: false`,
+queue `Sent 10 · Failed 0 · Refused 0 · Pending 0`. The `linux_amd64` binary is sha256
+`d52187703617d70a187e1356931c8932a5bfde1ef1e7069745b68ecbad31fb05`, statically linked.
 
-The store came through untouched: schema 5, the same two views it held before the restart — the
-printer's card at message 4338 and the console at 4346 — and no outbox rows. Nothing was reposted;
-the startup baseline repainted the messages it already had. The module logged that it may operate its
-printer, so the card offers the verbs.
+0.3.3 is the release that answers the marketplace review's one note on 0.3.2: it approved the release
+and asked for what a device reports as a dialog — the code, the buttons, the heading, the body — to be
+capped and folded to one line. The four fields are now folded and cut where they are read, so every
+surface that draws them (the card, the fleet line, the alerts, a Telegram key, a log line) is bounded by
+what is stored: 32 characters for the code, 64 for a button label, 100 for the heading, 200 for the body,
+the ellipsis counted inside the limit. The dialog id is the one field left exactly as published, because
+an answer carries it back to the machine. The same fields arriving on the platform's event frame are
+bounded the same way, so a notification and a card cannot disagree about how long a machine may be.
+Nothing on the wire changed, so the manifest and `openapi.json` differ from 0.3.2 only in the version.
 
-Before it, 0.3.1 at `2c171d6` was read back the same way: `version: 0.3.1`, queue
+The store came through untouched: schema 5, and no outbox rows. Nothing was reposted; the startup
+baseline repainted the messages it already had. The module logged that it may operate its printer, so
+the card offers the verbs.
+
+Before it, 0.3.2 at `c7f024a` was read back the same way: `version: 0.3.2`, serving as pid 40, queue
+`Sent 10 · Failed 0 · Refused 0 · Pending 0`, schema 5 with the card at message 4338 and the console at
+4346. And 0.3.1 at `2c171d6` before that: `version: 0.3.1`, queue
 `Sent 323 · Failed 1 · Refused 0 · Pending 0`, exactly two views, no outbox rows. The module holds the
 **`operator`** relation on the printer — checked on the host's grant route rather than inferred:
 `{device:07e893bb…, operator, sink:telegram-printer-farm}`.
@@ -186,6 +198,12 @@ test fail, restoring, and re-running the whole suite.
 8. A message that is not a command refreshes the fleet in the console. It is an edit of the console,
    so it adds nothing to a chat carrying ordinary conversation.
 9. Snapshots are out of this build.
+10. What a device reports as a dialog is bounded where it is read: the code, each button label, the
+    heading and the body are folded onto one line and cut to 32, 64, 100 and 200 characters, the
+    ellipsis counted inside the limit. The dialog id is not touched, because an answer carries it back.
+    The same fields on the event frame are bounded to the same ceilings, so a card and a notification
+    cannot disagree. Do not move these to the drawing code: a caller that forgets is how a machine's
+    paragraph ends up in a message and a log line, which is what the review of 0.3.2 found.
 
 ## 8. The facts worth not re-deriving
 

@@ -330,3 +330,45 @@ setting, so the manifest and `openapi.json` are untouched apart from the version
 - Both fixes are edits, so nothing about them can be seen by a reviewer reading `sends:` or `egress`:
   neither adds a host, a field on the wire, or a message that did not already exist.
 - `operate` is unchanged and still the only permission the verbs rest on.
+
+## 0.3.3 — the review's note: a dialog is bounded where it is read
+
+0.3.2 was approved and installed from Connect. The review carried one note:
+
+> Please cap and fold to one line what a device reports as a dialog (code, buttons, title, text;
+> `internal/printer/printer.go:131-178`).
+
+That was right, and it was true of both roads a dialog travels. The heading and the body were folded
+only where they were drawn, the code and the button labels were not folded at all, and no field was
+capped anywhere — so a machine publishing a paragraph, or a label with a newline in it, could open a
+gap in a card, break a key, or put a kilobyte into a message and into a log line.
+
+| what | why | held by |
+|---|---|---|
+| the four fields a device reports as a dialog — code, button labels, heading, body — are folded onto one line and cut to 32, 64, 100 and 200 characters where the dialog is read | a state tree is the device's own data and nothing in it is bounded, while everything below it ends up in a chat message, a Telegram key or a log line | `TestWhateverADeviceSaysAsADialogIsOneBoundedLine` (proved to bite: with the cap removed it reports "the code is 65 runes, past the 32 a message holds") |
+| the same four fields on the platform's event frame are bounded to the same ceilings | the same dialog arrives twice — off the printer's record and off `issues.changed` — and a notification must not be allowed to be longer than the card it agrees with | `TestADialogsWordingComesOutAsOneBoundedLine` (proved to bite: with the clips removed it reports "the machine's words are 2759 runes, past the 200 a line carries") |
+| the dialog id is not shortened | it is the machine's own number and a `dialog_action` carries it back; a trimmed id answers a question the printer is not asking | the same test asserts the id survives exactly as published |
+| a button label keeps its place in the list even when the machine left it empty | the place is what a press carries, so dropping an entry would make every button after it answer for its neighbour | `TestADialogsWordingComesOutAsOneBoundedLine` (the empty label stays, the ones after it keep their index) |
+| the ceiling counts the ellipsis, in both packages | two clamps that count differently is two answers to "how long may a line be" | `clipText` and `printer.clipped` share the rule; the test asserts the character count a person reads |
+
+### The one stated limit
+
+The module answers a dialog with the label the machine published, and the label it sends is the one read
+here. A firmware whose button labels ran past 64 characters would therefore be shown trimmed, answered
+with the trimmed label, and refused by the host — a sentence in the chat rather than a button that does
+nothing. No printer this module has met comes near it, and Telegram itself refuses a key past 63
+characters, so the ceiling is above what a key can display anyway. This is a limit taken with eyes open,
+not an oversight.
+
+### The egress line
+
+Unchanged, and it had to be: the same fields travel and only their length is now stated, so `sends:`
+still reads "attention codes with buttons or wording" and stays inside its 300 characters.
+`python3 ../manifest-ceilings.py module.yaml` answers `manifest prose within its ceilings`. No host, no
+port, no route and no setting changed, so `openapi.json` differs only in the version string.
+
+### Not covered here
+
+- Nothing on this release was exercised against a real dialog on the operator's printer: no machine was
+  in ATTENTION tonight, and the review note is about a case no live firmware has yet produced. Every
+  claim above rests on the harness.
