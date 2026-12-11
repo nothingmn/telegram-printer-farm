@@ -101,8 +101,13 @@ func (r *Runner) pressed(ctx context.Context, press *telegram.CallbackQuery) {
 
 	chat := r.chatOf(press.Message.Chat.ID, press.Message.MessageID, press.From, nil)
 
-	// A press is a person talking to the bot as surely as a message is, and what
-	// Telegram says about them is fresher than anything the store holds.
+	// A press is a person talking to the bot as surely as a message is, and a one-to-one
+	// chat is answered where they are looking: a screen that belongs to the console is
+	// posted fresh there rather than edited three screens up. A press that lands on a
+	// printer's own message is still an edit of it, wherever it came from.
+	chat.Fresh = press.Message.Chat.Type == "private"
+
+	// What Telegram says about a person is fresher than anything the store holds.
 	r.profiles.Learn(press.From)
 
 	// A button press is a message, and a stranger is a stranger however they

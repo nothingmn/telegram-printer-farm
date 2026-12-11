@@ -182,6 +182,13 @@ type Chat struct {
 	// moment rather than from a clock read per printer.
 	Now time.Time
 
+	// Fresh answers with a new message where the console would otherwise be edited, and
+	// removes the console it replaces. It is set for a command typed into a one-to-one
+	// chat and nowhere else: an edit lands on a message the person is not looking at, and
+	// Telegram says nothing when it changes. A group keeps the edit, because the console
+	// there is a board everybody reads in place.
+	Fresh bool
+
 	// Logf writes one line to the host's log.
 	Logf func(format string, args ...any)
 }
@@ -214,6 +221,10 @@ func (c *Chat) Sayf(format string, args ...any) error { return c.Say(fmt.Sprintf
 func (c *Chat) Paint(build Builder) error {
 	if c.Board == nil {
 		return fmt.Errorf("bot: this handler has no board to paint")
+	}
+
+	if c.Fresh {
+		return c.Board.RepostConsole(c.ChatID, build)
 	}
 
 	return c.Board.Paint(c.ChatID, c.device(), build)

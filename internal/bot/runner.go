@@ -337,6 +337,12 @@ func (r *Runner) handle(ctx context.Context, update telegram.Update) {
 	chat := r.chatOf(message.Chat.ID, message.MessageID, user, args)
 	chat.Person = person
 
+	// A command typed into a one-to-one chat is answered at the bottom of it. An edit of
+	// the console lands on a message as old as the conversation, and Telegram tells
+	// nobody when one changes — the operator typed /help and read nothing at all while
+	// the module was drawing help three screens up.
+	chat.Fresh = message.Chat.Type == "private"
+
 	// An admin decides where this bot speaks: a chat is an audience for every
 	// notification, and a member's private chat is not the farm's noticeboard. So the
 	// binding is the admin's act, not any allowed person's.

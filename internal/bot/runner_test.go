@@ -631,6 +631,112 @@ func TestAPlainWordInAGroupIsAnsweredInTheConsole(t *testing.T) {
 	}
 }
 
+// TestACommandInAPrivateChatIsAnsweredAtTheBottom is the operator's chat log: /fleet,
+// /start, /jobs, /alerts and /help in a row and nothing to show for it. Every one of them
+// was handled and every one was an edit of a console as old as the conversation, which is
+// above the message he had just sent and which Telegram announces to nobody.
+//
+// A one-to-one chat is answered with a new message, and the console it replaces is
+// removed, so the conversation still holds exactly one.
+func TestACommandInAPrivateChatIsAnsweredAtTheBottom(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.handle(context.Background(), commandUpdate(1, 2, "private", "/help"))
+
+	first, known := f.store.Doc().ViewFor(102, "")
+	if !known {
+		t.Fatal("a command left the chat with no console at all")
+	}
+
+	f.runner.handle(context.Background(), commandUpdate(2, 2, "private", "/help"))
+
+	second, _ := f.store.Doc().ViewFor(102, "")
+
+	if second.MessageID == first.MessageID {
+		t.Fatalf("the second answer was drawn into message %d, which sits above the message the person sent", first.MessageID)
+	}
+
+	removed := false
+
+	for _, id := range f.held.sender.deleted {
+		if id == first.MessageID {
+			removed = true
+		}
+	}
+
+	if !removed {
+		t.Fatalf("the console %d was left behind: the chat deleted %v", first.MessageID, f.held.sender.deleted)
+	}
+
+	if text := f.held.lastSentIn(t, 102); !strings.Contains(text, "/fleet") {
+		t.Fatalf("the answer reads %q, and it is the help screen", text)
+	}
+}
+
+// TestACommandInAGroupEditsTheConsole holds the other half of that rule: a group's console
+// is a board everybody reads in place, so it is edited and nothing is posted or deleted.
+func TestACommandInAGroupEditsTheConsole(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.runner.handle(context.Background(), commandUpdate(1, 2, "group", "/help"))
+
+	first, known := f.store.Doc().ViewFor(-102, "")
+	if !known {
+		t.Fatal("a command in a group left it with no console")
+	}
+
+	f.runner.handle(context.Background(), commandUpdate(2, 2, "group", "/help"))
+
+	second, _ := f.store.Doc().ViewFor(-102, "")
+
+	if second.MessageID != first.MessageID {
+		t.Fatalf("a group's console moved from message %d to %d", first.MessageID, second.MessageID)
+	}
+
+	if len(f.held.sender.deleted) != 0 {
+		t.Fatalf("a group's console deleted %v, and a group keeps its board in place", f.held.sender.deleted)
+	}
+}
+
+// TestAPressThatDrawsTheFleetInAPrivateChatIsAnsweredAtTheBottom holds the same rule for a
+// button: "Farm" on a card asks for a screen that belongs to the console, and in a
+// one-to-one chat an edit of the console is an answer nobody sees.
+func TestAPressThatDrawsTheFleetInAPrivateChatIsAnsweredAtTheBottom(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.held.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	f.runner.handle(context.Background(), commandUpdate(1, 2, "private", "/help"))
+
+	first, known := f.store.Doc().ViewFor(102, "")
+	if !known {
+		t.Fatal("the chat holds no console to press from")
+	}
+
+	f.runner.pressed(context.Background(), &telegram.CallbackQuery{
+		ID:   "press-1",
+		From: telegram.User{ID: 2, FirstName: "Dana"},
+		Message: &telegram.Message{
+			MessageID: first.MessageID,
+			Chat:      telegram.Chat{ID: 102, Type: "private"},
+		},
+		Data: "fl",
+	})
+
+	second, _ := f.store.Doc().ViewFor(102, "")
+
+	if second.MessageID == first.MessageID {
+		t.Fatalf("the farm was drawn into message %d, above the person pressing", first.MessageID)
+	}
+
+	if text := f.held.lastSentIn(t, 102); !strings.Contains(text, "printing") {
+		t.Fatalf("the screen the press drew reads %q", text)
+	}
+}
+
 // TestAPlainMessageFromAStrangerDrawsNothing holds the other half: a message that is not
 // a command from somebody off the list is the door and nothing else, so refreshing the
 // fleet never becomes a way into the chat for a stranger.

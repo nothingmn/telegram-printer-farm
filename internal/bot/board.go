@@ -253,6 +253,61 @@ func (b *Board) Repost(chatID int64, device string, build Builder) error {
 	})
 }
 
+// RepostConsole answers with a screen as a new message in the chat, replacing the console
+// this chat held.
+//
+// The edit model assumes a person is looking at the console. In a group they are: it is
+// the board everybody reads and it stays where it was posted. In a one-to-one chat they
+// are not — the console is as old as the conversation, Telegram tells nobody when a
+// message they already hold changes, and no call moves a message to the bottom. So a
+// private chat's answers are posted where the person is looking, and the screen they
+// replace is removed so the conversation still holds exactly one.
+//
+// A screen that names a printer is still an edit of that printer's message: those are
+// pinned, they are what a person watches, and they do not move.
+func (b *Board) RepostConsole(chatID int64, build Builder) error {
+	return b.queue.EnqueueCoalesced(chatID, coalesceKey(""), func(ctx context.Context) (telegram.Message, error) {
+		page, err := build(ctx)
+		if err != nil {
+			if errors.Is(err, ErrNoPaint) {
+				return telegram.Message{}, nil
+			}
+
+			b.logf("the screen for chat %d could not be built: %v", chatID, err)
+
+			return telegram.Message{}, err
+		}
+
+		if page.Device != "" {
+			return b.paint(ctx, chatID, page.Device, page)
+		}
+
+		if held, known := b.View(chatID, ""); known && held.MessageID != 0 {
+			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
+				// A console the person already cleared is not a failure: the point of
+				// this path is that the new answer is posted regardless.
+				b.logf("the console chat %d held could not be removed, and the answer is posted anyway: %v", chatID, err)
+			}
+		}
+
+		if b.store != nil {
+			if err := b.store.Update(func(doc *store.Document) error {
+				doc.ForgetView(chatID, "")
+
+				return nil
+			}); err != nil {
+				b.logf("the console message id chat %d held could not be forgotten: %v", chatID, err)
+			}
+		}
+
+		b.mu.Lock()
+		delete(b.shown, boardKey{chat: chatID, device: ""})
+		b.mu.Unlock()
+
+		return b.paint(ctx, chatID, "", page)
+	})
+}
+
 // paint is the edit itself, once the screen is built and the message it belongs in is
 // known. It runs on the send queue's goroutine.
 func (b *Board) paint(ctx context.Context, chatID int64, device string, page Page) (telegram.Message, error) {

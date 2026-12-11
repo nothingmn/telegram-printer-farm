@@ -7,6 +7,19 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.5 - 2026-12-11
+
+### Fixed
+
+- A command typed into a one-to-one chat is answered with a new message at the bottom of
+  it, and the answer it replaces is removed. Every command used to edit one console message
+  as old as the conversation, so /help was drawn three screens up, Telegram says nothing
+  when a message changes, and the chat read as a module that had stopped. A group keeps the
+  edit: its console is a board everybody reads in place.
+- A button that asks for a screen belonging to the console, such as Farm on a card, is
+  answered the same way. A press that lands on a printer's own message is still an edit of
+  it, wherever it came from.
+
 ## 0.3.4 - 2026-12-11
 
 ### Fixed
