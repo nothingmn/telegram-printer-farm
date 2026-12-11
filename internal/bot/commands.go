@@ -93,6 +93,23 @@ func fleet(_ context.Context, chat *Chat) error {
 	return chat.Paint(Static(FleetPage(chat.FarmName, chat.Farm.Snapshots(), chat.Now, recallOf(chat.Doc()))))
 }
 
+// fleetAnswer is the farm as a message of its own rather than as the console's screen.
+//
+// It is FleetPage's own text, so the answer and the console cannot describe the same
+// printer differently; the difference between them is the delivery. A screen is an edit
+// of a message the chat already holds, which is right for a group where every word would
+// otherwise add a screen — and wrong for a private chat, where the person typed into a
+// bot they were not sure was alive and has no way to know that the message above them
+// just changed. Telegram tells nobody when a message is edited, so the answer to "are you
+// there" has to be a message.
+func fleetAnswer(chat *Chat) string {
+	if chat.Farm == nil {
+		return "No printer has been read yet. This Connect instance may know none."
+	}
+
+	return FleetPage(chat.FarmName, chat.Farm.Snapshots(), chat.Now, recallOf(chat.Doc())).Text
+}
+
 // jobs draws the last prints that ended, newest first.
 //
 // The read is one host call and it happens on the send queue's goroutine, inside

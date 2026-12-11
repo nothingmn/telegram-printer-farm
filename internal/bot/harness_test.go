@@ -643,6 +643,25 @@ func (h *harness) sendsIn(chatID int64) int {
 	return found
 }
 
+// lastSentIn is the text of the most recent message posted to a chat, which is how a
+// test reads an answer that is a message rather than a screen.
+func (h *harness) lastSentIn(t *testing.T, chatID int64) string {
+	t.Helper()
+
+	h.sender.mu.Lock()
+	defer h.sender.mu.Unlock()
+
+	for index := len(h.sender.sent) - 1; index >= 0; index-- {
+		if h.sender.sent[index].ChatID == chatID {
+			return h.sender.sent[index].Text
+		}
+	}
+
+	t.Fatalf("nothing was posted to chat %d", chatID)
+
+	return ""
+}
+
 // editsTo is how many edits one message has had, by id.
 func (h *harness) editsTo(messageID int64) int {
 	h.sender.mu.Lock()

@@ -562,14 +562,14 @@ func TestACommandIsAnsweredInTheConsole(t *testing.T) {
 	}
 }
 
-// TestAPlainMessageRefreshesTheFleet is the operator's complaint from the phone: he typed
-// a word that was not a command, at a module he was not sure was alive, and got nothing
-// back at all — which reads exactly like a process that has fallen over.
+// TestAPlainMessageIsAnsweredWhereThePersonIsLooking is the operator's complaint from the
+// phone, twice: he typed a word at a module he was not sure was alive and read silence.
 //
-// Somebody on the list who says anything that is not a command now gets the farm as it
-// stands, drawn into the console the chat already holds. That is one edit of one message,
-// so a group carrying ordinary conversation does not collect a screen per word.
-func TestAPlainMessageRefreshesTheFleet(t *testing.T) {
+// The console is still refreshed — it is the screen every other message defers to — but a
+// private chat also gets the farm as a message of its own. An edit is not an answer: a
+// message the person already holds is not announced when it changes, and the fleet it
+// redraws is usually the fleet already on screen.
+func TestAPlainMessageIsAnsweredWhereThePersonIsLooking(t *testing.T) {
 	f := newFixture(t)
 	f.auth.Seed(2)
 
@@ -582,26 +582,20 @@ func TestAPlainMessageRefreshesTheFleet(t *testing.T) {
 		t.Fatalf("a plain message left the console on %+v", view)
 	}
 
-	text, _ := f.held.drawnIn(t, view.MessageID)
-
-	if !strings.Contains(text, "Hermes MK4 — printing") {
-		t.Fatalf("the fleet a plain message drew reads %q", text)
+	if sent := f.held.sendsIn(102); sent != 2 {
+		t.Fatalf("a plain message posted %d messages, want the console and one answer", sent)
 	}
 
-	if sent := f.held.sendsIn(102); sent != 1 {
-		t.Fatalf("a plain message posted %d messages, want the one console", sent)
+	if answer := f.held.lastSentIn(t, 102); !strings.Contains(answer, "Hermes MK4 — printing") {
+		t.Fatalf("the answer to a plain message reads %q", answer)
 	}
 
-	// The farm moves, and a second word draws that: the same console edited, never a
-	// second message. A word with nothing behind it costs no edit at all, because the
+	// The farm moves, and a second word draws that: the same console edited, and one more
+	// answer. A word with nothing behind it costs the console no edit at all, because the
 	// board skips a screen whose bytes have not changed.
 	f.held.farm.snapshots[0].Job.Progress = printer.Reading[float64]{Value: 71, Known: true}
 
 	f.runner.handle(context.Background(), commandUpdate(2, 2, "private", "still there?"))
-
-	if sent := f.held.sendsIn(102); sent != 1 {
-		t.Fatalf("a second plain message posted %d messages in all, want the one console", sent)
-	}
 
 	if edits := f.held.editsTo(view.MessageID); edits != 1 {
 		t.Fatalf("the second plain message had %d edits of the console, want 1", edits)
@@ -609,6 +603,31 @@ func TestAPlainMessageRefreshesTheFleet(t *testing.T) {
 
 	if text, _ := f.held.drawnIn(t, view.MessageID); !strings.Contains(text, "71%") {
 		t.Fatalf("the refreshed console reads %q, and the printer is at 71 percent", text)
+	}
+
+	if answer := f.held.lastSentIn(t, 102); !strings.Contains(answer, "71%") {
+		t.Fatalf("the second answer reads %q, and the printer is at 71 percent", answer)
+	}
+}
+
+// TestAPlainWordInAGroupIsAnsweredInTheConsole holds the other half of that decision: a
+// group carrying ordinary conversation gets the console refreshed and no message of its
+// own, so a chat of people does not collect a screen per word.
+func TestAPlainWordInAGroupIsAnsweredInTheConsole(t *testing.T) {
+	f := newFixture(t)
+	f.auth.Seed(2)
+
+	f.held.withPrinter("abc", "PRINTING", pauseCaps...)
+
+	f.runner.handle(context.Background(), commandUpdate(1, 2, "group", "test"))
+
+	view, known := f.store.Doc().ViewFor(-102, "")
+	if !known || view.Screen != store.ScreenFleet {
+		t.Fatalf("a plain message left the group's console on %+v", view)
+	}
+
+	if sent := f.held.sendsIn(-102); sent != 1 {
+		t.Fatalf("a word in a group posted %d messages, want the console alone", sent)
 	}
 }
 

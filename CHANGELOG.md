@@ -7,6 +7,19 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.4 - 2026-12-11
+
+### Fixed
+
+- A message in a private chat that is not a command is answered with a message of its own,
+  not only with an edit of the console. The console is still refreshed; the difference is
+  that a message is the only thing Telegram tells a person about. Before this, typing a
+  word at a live module showed nothing at all unless the person happened to be looking at
+  the console, because an edit is silent and the farm it redrew was usually the farm
+  already on screen.
+- A group keeps the console refresh alone. No message is added to a chat carrying ordinary
+  conversation, so a word there costs one edit of a message that already exists.
+
 ## 0.3.3 - 2026-12-11
 
 ### Fixed
