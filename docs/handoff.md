@@ -125,16 +125,21 @@ version keeps running while everything looks deployed, which is why the version 
 
 ## 5. What is deployed, and how that was proved
 
-The live instance runs **0.3.2**, deployed 2026-12-11; the run record in the program's document
-directory holds the commit that built it. Read back after the restart: version `0.3.2` from
-`/status`, `polling: true`, `offset_persisted: true`, `commands: 6`, `poll_failing: false`, queue
-`Pending 0`, store schema 5 holding one console view and one card view.
+The live instance runs **0.3.2**, built from commit `c7f024a` and deployed 2026-12-11. Read back
+after the restart: `/status` answered `version: 0.3.2`, the core logged
+`telegram-printer-farm 0.3.2 is serving on stdio as pid 40` with `plugin_version=0.3.2`, readiness
+`ready=true serving=7 declared=7`, `polling: true`, `offset_persisted: true`, `commands: 6`,
+`poll_failing: false`, queue `Sent 10 · Failed 0 · Refused 0 · Pending 0`.
 
-The install that came before it — 0.3.1 at `2c171d6` — was read back the same way: `version: 0.3.1`,
-queue `Sent 323 · Failed 1 · Refused 0 · Pending 0`, exactly two views in the store, and no outbox
-rows. The module holds the **`operator`** relation on the printer, checked on the host's grant route
-rather than inferred — `{device:07e893bb…, operator, sink:telegram-printer-farm}` — so pause, resume,
-stop and reset are permitted rather than merely declared in the manifest.
+The store came through untouched: schema 5, the same two views it held before the restart — the
+printer's card at message 4338 and the console at 4346 — and no outbox rows. Nothing was reposted;
+the startup baseline repainted the messages it already had. The module logged that it may operate its
+printer, so the card offers the verbs.
+
+Before it, 0.3.1 at `2c171d6` was read back the same way: `version: 0.3.1`, queue
+`Sent 323 · Failed 1 · Refused 0 · Pending 0`, exactly two views, no outbox rows. The module holds the
+**`operator`** relation on the printer — checked on the host's grant route rather than inferred:
+`{device:07e893bb…, operator, sink:telegram-printer-farm}`.
 
 Every release is proved live after its restart: container healthy, `/status` at the version just
 built, chat bound, queue draining, no error lines in the container's log. Gates are re-run by whoever
