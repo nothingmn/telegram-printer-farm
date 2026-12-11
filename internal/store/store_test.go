@@ -785,3 +785,73 @@ func TestAVersionFiveDocumentIsUpgraded(t *testing.T) {
 		t.Fatalf("a document that recorded no contact gained %+v", doc.Heard)
 	}
 }
+
+// TestAPrinterThatWobblesIsMentionedOnceInEightHours is the operator's rule: going away is
+// worth a line, a machine flapping on and off is not worth one per flap.
+func TestAPrinterThatWobblesIsMentionedOnceInEightHours(t *testing.T) {
+	doc := store.Document{SchemaVersion: store.Version}
+	window := 8 * time.Hour
+	six := time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)
+
+	if !doc.QuietDue("0ddba11c", six, window) {
+		t.Fatal("a printer nobody has been told about is not due")
+	}
+
+	doc.MarkToldQuiet("0ddba11c", six)
+
+	for _, wobble := range []time.Duration{time.Minute, 2 * time.Hour, 7*time.Hour + 59*time.Minute} {
+		if doc.QuietDue("0ddba11c", six.Add(wobble), window) {
+			t.Fatalf("the printer was due again %s after being mentioned", wobble)
+		}
+	}
+
+	if len(doc.Announced) != 1 {
+		t.Fatalf("%d rows were added for one printer, want one", len(doc.Announced))
+	}
+
+	if !doc.QuietDue("0ddba11c", six.Add(window), window) {
+		t.Fatal("a printer away for eight hours is still not due")
+	}
+
+	// The row moves forward rather than accumulating, so a machine that wobbles all week
+	// does not fill the ledger.
+	doc.MarkToldQuiet("0ddba11c", six.Add(window))
+
+	if len(doc.Announced) != 1 {
+		t.Fatalf("the ledger holds %d rows after a second mention, want one", len(doc.Announced))
+	}
+
+	if told, ok := doc.LastToldQuiet("0ddba11c"); !ok || !told.Equal(six.Add(window)) {
+		t.Fatalf("the last mention is %s (known %v), want %s", told, ok, six.Add(window))
+	}
+}
+
+// TestTheQuietWindowSurvivesARestart is what stops a restart from re-announcing an absence
+// that has already been mentioned.
+func TestTheQuietWindowSurvivesARestart(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	at := time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)
+
+	if err := first.Update(func(doc *store.Document) error {
+		doc.MarkToldQuiet("0ddba11c", at)
+
+		return nil
+	}); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+
+	second, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+
+	if second.Doc().QuietDue("0ddba11c", at.Add(time.Hour), 8*time.Hour) {
+		t.Fatal("a restart made the module ready to mention the same absence again")
+	}
+}

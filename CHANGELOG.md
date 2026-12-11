@@ -7,6 +7,18 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.8 - 2026-12-11
+
+### Changed
+
+- A printer that stops reporting is written into the message that shows it once, and not
+  again for eight hours, however often it comes and goes. A machine whose network wobbles
+  used to earn a line every time it dropped; now it is mentioned at most three times a day,
+  which is what a flapping printer is worth. The record of when it was last mentioned lives
+  in the module's store, so restarting the module does not reset the window.
+- A printer that comes back is not announced. Its card already says it is reporting, and a
+  buzz about a machine returning is a buzz about nothing.
+
 ## 0.3.7 - 2026-12-11
 
 ### Fixed

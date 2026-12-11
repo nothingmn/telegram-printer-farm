@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.3.7")
+	release = extension.Version("0.3.8")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -287,6 +287,12 @@ type app struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	wg     sync.WaitGroup
+
+	// quiet is when this process last told the chats a printer had stopped reporting,
+	// for a module the operator granted no writable directory. With a store, the ledger
+	// there is the record and this is left alone.
+	quietMu sync.Mutex
+	quiet   map[string]time.Time
 }
 
 // start builds one running module and starts its goroutines.
@@ -295,6 +301,7 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		settings:  sent,
 		startedAt: time.Now(),
 		done:      make(chan struct{}),
+		quiet:     map[string]time.Time{},
 	}
 
 	st, err := store.Open(grants.Data)
@@ -697,6 +704,49 @@ func (a *app) fillProfiles(ctx context.Context) {
 	a.profiles.Fill(held, a.auth.People())
 }
 
+// quietWindow is how often one printer's absence may be told to the chats. Eight hours is
+// long enough that a machine flapping at its network is mentioned at most three times a
+// day, and short enough that a machine still away tomorrow morning is mentioned again.
+const quietWindow = 8 * time.Hour
+
+// quietDue reports whether this module may tell the chats that a printer has stopped
+// reporting. A module with no store remembers for this process only; one with a store
+// reads the ledger, so a restart does not reset the window and re-announce an absence that
+// has already been mentioned.
+func (a *app) quietDue(deviceID string, at time.Time) bool {
+	if a.store != nil {
+		return a.store.Doc().QuietDue(deviceID, at, quietWindow)
+	}
+
+	a.quietMu.Lock()
+	defer a.quietMu.Unlock()
+
+	told, known := a.quiet[deviceID]
+
+	return !known || at.Sub(told) >= quietWindow
+}
+
+// toldQuiet records that the chats were told. It is written after the line is queued, so a
+// process that dies between the two mentions an absence twice rather than never — the
+// cheaper of the two failures.
+func (a *app) toldQuiet(deviceID string, at time.Time) {
+	if a.store != nil {
+		if err := a.store.Update(func(doc *store.Document) error {
+			doc.MarkToldQuiet(deviceID, at)
+
+			return nil
+		}); err != nil {
+			logf("that printer %s had stopped reporting could not be written down: %v", deviceID, err)
+		}
+
+		return
+	}
+
+	a.quietMu.Lock()
+	a.quiet[deviceID] = at
+	a.quietMu.Unlock()
+}
+
 // logContact writes one line when a printer goes quiet or answers again. It is a
 // log line and not a message: a printer switched off overnight is not an alert.
 func (a *app) logContact(held []fleet.Event) {
@@ -712,10 +762,14 @@ func (a *app) logContact(held []fleet.Event) {
 				wordOr(event, "nothing this build reads"))
 
 			// The card says "not reporting" from the same reading, and the line above
-			// it says when the machine went quiet — once per transition, because this
-			// is a transition and not a state.
-			if a.notifier != nil {
+			// it says when the machine went quiet. Once an absence, not once a wobble:
+			// a printer that drops off and comes back is one machine with one problem,
+			// and a line every time teaches a person to ignore the bot.
+			at := time.Now().UTC()
+
+			if a.notifier != nil && a.quietDue(event.DeviceID, at) {
 				a.notifier.WentQuiet(event.DeviceID, name, event.Reading.Age)
+				a.toldQuiet(event.DeviceID, at)
 			}
 		case fleet.Regained:
 			logf("%s is reporting again", name)

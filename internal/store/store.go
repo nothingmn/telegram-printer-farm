@@ -335,6 +335,11 @@ type Announced struct {
 	At       time.Time `json:"at,omitempty"`
 }
 
+// KindQuiet is the announced kind for a printer that stopped reporting. It sits in the
+// same ledger as the print transitions, with no job id, because what was told is that a
+// machine is not answering rather than anything about a print.
+const KindQuiet = "printer.lost"
+
 // Updates is where the long poll has reached.
 //
 // Next is the offset to ask for: Telegram confirms every update below it. Last
@@ -1966,4 +1971,66 @@ func (d *Document) NoteHeard(deviceID string, at time.Time) error {
 	d.Heard = append(d.Heard, Heard{DeviceID: deviceID, At: at.UTC()})
 
 	return nil
+}
+
+// LastToldQuiet is when this module last told the chats that a printer had stopped
+// reporting, and false for one it has never told them about.
+func (d Document) LastToldQuiet(deviceID string) (time.Time, bool) {
+	newest := time.Time{}
+	found := false
+
+	for _, held := range d.Announced {
+		if held.DeviceID != deviceID || held.Kind != KindQuiet {
+			continue
+		}
+
+		if !found || held.At.After(newest) {
+			newest = held.At
+			found = true
+		}
+	}
+
+	return newest, found
+}
+
+// MarkToldQuiet records that the chats were told a printer is not reporting, keeping one
+// row per printer: the row moves forward and the ledger does not grow a row per wobble.
+func (d *Document) MarkToldQuiet(deviceID string, at time.Time) {
+	if deviceID == "" || at.IsZero() {
+		return
+	}
+
+	for index := range d.Announced {
+		if d.Announced[index].DeviceID == deviceID && d.Announced[index].Kind == KindQuiet {
+			d.Announced[index].At = at.UTC()
+
+			return
+		}
+	}
+
+	d.Announced = append(d.Announced, Announced{DeviceID: deviceID, Kind: KindQuiet, At: at.UTC()})
+
+	if len(d.Announced) > MaxAnnounced {
+		d.Announced = d.Announced[len(d.Announced)-MaxAnnounced:]
+	}
+}
+
+// QuietDue reports whether a printer that has stopped reporting may be told to the chats
+// again: true for one nobody has been told about inside the window.
+//
+// A printer that wobbles on and off is one machine with one problem, and a line per
+// wobble is the noise that teaches a person to ignore the bot. Eight hours is long enough
+// that a flapping machine is mentioned at most three times a day and short enough that a
+// machine still away tomorrow morning is mentioned again.
+func (d Document) QuietDue(deviceID string, at time.Time, window time.Duration) bool {
+	if deviceID == "" {
+		return false
+	}
+
+	told, known := d.LastToldQuiet(deviceID)
+	if !known {
+		return true
+	}
+
+	return at.Sub(told) >= window
 }

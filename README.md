@@ -143,7 +143,7 @@ docker cp dist prusa_connect:/config/releases/telegram-printer-farm
 docker cp /tmp/farm-settings.json prusa_connect:/config/releases/telegram-printer-farm/
 docker exec -u 10001 prusa_connect sh -c 'cd /config/releases/telegram-printer-farm && sha256sum -c checksums.txt'
 docker exec prusa_connect /prusa_connect module add \
-  github.com/nothingmn/telegram-printer-farm@0.3.7 \
+  github.com/nothingmn/telegram-printer-farm@0.3.8 \
   -from /config/releases/telegram-printer-farm \
   -settings /config/releases/telegram-printer-farm/farm-settings.json \
   -approve
