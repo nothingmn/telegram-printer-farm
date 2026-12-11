@@ -7,6 +7,20 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.0 - 2026-12-11
+
+### Changed
+
+- Every event is a message in a one-to-one chat. A print starting, finishing, failing or being cancelled,
+  a printer needing a person, and a machine going away or coming back each arrive as a message of its own,
+  so the phone tells you and the chat keeps a record you can scroll back through. In a group the same news
+  stays a line inside the message that shows the printer, because a board is read in place and a message
+  per event would bury the conversation.
+- A printer needing a person repeats at most every 30 minutes for the first two hours of one dialog, then
+  hourly, until it is answered. It used to repeat every ten minutes for ever.
+- A command in a one-to-one chat is still answered where you are looking: the answer replaces the previous
+  console. A group's console is edited in place.
+
 ## 0.3.12 - 2026-12-11
 
 ### Fixed

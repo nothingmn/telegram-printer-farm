@@ -46,9 +46,9 @@ func TestASecondFaultInsideTheWindowIsStillNews(t *testing.T) {
 	}
 }
 
-// TestTheSameFaultIsStillSaidOncePerWindow: the window is not gone, it is just keyed on
-// the question now. A sheet warning that stays up for an hour is one message every ten
-// minutes, not sixty.
+// TestTheSameFaultIsStillSaidOncePerWindow: the window is keyed on the question, and the
+// operator set its length on 2026-12-11 — half an hour while the dialog is fresh, an hour after
+// the first two. A sheet warning left up all evening is a handful of reminders, not sixty.
 func TestTheSameFaultIsStillSaidOncePerWindow(t *testing.T) {
 	held := &poster{}
 
@@ -68,7 +68,36 @@ func TestTheSameFaultIsStillSaidOncePerWindow(t *testing.T) {
 	now = now.Add(9 * time.Minute)
 	bot.Announce(askingEvent("13109"))
 
+	if messages := held.messages(); len(messages) != 1 {
+		t.Fatalf("%d messages eleven minutes in, want still 1", len(messages))
+	}
+
+	now = now.Add(20 * time.Minute)
+	bot.Announce(askingEvent("13109"))
+
 	if messages := held.messages(); len(messages) != 2 {
-		t.Fatalf("%d messages after the window passed, want 2", len(messages))
+		t.Fatalf("%d messages after half an hour, want a second", len(messages))
+	}
+
+	// Two hours in, the reminder stops hurrying: once an hour, not twice.
+	now = now.Add(3 * time.Hour)
+	bot.Announce(askingEvent("13109"))
+
+	if messages := held.messages(); len(messages) != 3 {
+		t.Fatalf("%d messages three hours in, want one more", len(messages))
+	}
+
+	now = now.Add(40 * time.Minute)
+	bot.Announce(askingEvent("13109"))
+
+	if messages := held.messages(); len(messages) != 3 {
+		t.Fatalf("%d messages forty minutes later, want the hour to hold: %+v", len(messages), held.messages())
+	}
+
+	now = now.Add(25 * time.Minute)
+	bot.Announce(askingEvent("13109"))
+
+	if messages := held.messages(); len(messages) != 4 {
+		t.Fatalf("%d messages once the hour passed, want one more", len(messages))
 	}
 }

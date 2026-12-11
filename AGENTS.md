@@ -22,10 +22,15 @@ server starts as a child, speaks `wirerpc` to over stdio, and proxies HTTP into.
 app and no database of its own.
 
 It puts a printer farm in a **Telegram chat**. A chat holds one **console** message — the menu, the fleet,
-the prints that ended, the alerts, the people — and every command is an edit of it; and one **live message
-per printer**, posted the first time that chat is shown the printer, pinned, and edited for ever afterwards.
-What happened to a printer — a print that started, one that ended, a machine asking for a person — is a line
-held inside the messages that show it for five minutes, never a message of its own.
+the prints that ended, the alerts, the people — and one **live message per printer**, posted the first time
+that chat is shown the printer, pinned, and edited for ever afterwards.
+
+**A one-to-one chat is a conversation; a group is a board.** In a one-to-one chat every command's answer is
+a fresh console message (the one it replaces is removed) and what happened to a printer is a message of its
+own, because Telegram announces a message and says nothing when a message is edited. In a group the console
+is edited in place and what happened to a printer is a line held inside the messages that show it for five
+minutes. The model is set out in `docs/messages.md`; it is the authority for anything that draws or
+notifies.
 
 Two facts about the audience decide most of the design:
 
@@ -63,7 +68,7 @@ that container's PID 1. It does not run on the host.
 | `internal/printer/` | **The reducer and the telemetry feed.** `Apply`, `State.Snapshot`, the path readers and the offline-honesty rule (`StaleAfter`, `LiveProgress`, `Terminal`). Driven by a real printer since 2026-11-18 in `wled-printer-status`; here it is a `Feed` over the whole fleet. |
 | `internal/events/` | **The durable lane.** Follows `job.started`, `job.settled`, `issues.changed` and `record.changed` with a resumable cursor, decodes them into words, dedupes against what has already been announced, and answers a lost cursor with one catch-up read. |
 | `internal/fleet/` | **Contact, and the hands.** `Derive` answers the one transition no event carries — a printer that stopped answering with a job on the bed — and nothing else. `Hands` is the bot's view of the fleet: `Snapshots`, `Record`, `Jobs`, `History`, `Command`. |
-| `internal/notify/` | **What a chat hears.** Volume per chat, mute per printer, the three message kinds, the attention repeat window, and the one catch-up line. Never progress; never a printer that merely went quiet. |
+| `internal/notify/` | **What a chat hears.** Volume per chat, mute per printer, the news kinds, the repeat windows (half an hour then hourly for a fault, eight hours for a printer coming and going), and the one catch-up line. It decides per chat whether the news is a message (a one-to-one chat) or a line inside a printer's message (a group). Never progress. |
 | `internal/bot/` | **The conversation.** `registry.go` (the command table), `runner.go` (the long poll, the offset, who is allowed, and a plain message drawing the fleet), `chat.go` (the context a handler gets, the short ids, the words), `view.go` (every screen), `board.go` (the console and one message per printer), `commands.go` (the six commands and the card), `callbacks.go` (the callback grammar), `actions.go` (pause, resume, stop and the nonce), `dialogs.go` (the machine's own questions, answered from the chat), `repaint.go` (keeping the messages current, and asking for the ones that carry news), `outstanding.go` + `memory.go` (what this process sent, and what it saw), `profile.go`, `auth.go` (the allowlist), `door.go` (join requests), `guard.go` + `device-states.json` (which verbs a state accepts). |
 | `internal/store/` | **The module's own document**: schema version 5, allowlist, removals, join requests, views (one console, one per printer), confirmations, alert volumes, mutes, what has been announced, the outbox of undelivered lines, the memory of what each printer was printing, the poll offset, the bus cursor. |
 | `internal/telegram/` | An outbound-only Bot API client, and a queue that is per-chat rate limited and never waits. The token is scrubbed out of every error. |
@@ -199,12 +204,13 @@ the moment a card is drawn or an action taken.
   was drawn against.** `callback_data` survives for ever in a chat's history: a Stop button from Tuesday
   is pressable on Friday. The verb is also re-checked against **live** state immediately before it is
   sent — never against the state that drew the button.
-- **The chat is not a log: one console and one message per printer, ever edited.** A chat holds one console
-  message — every command is an edit of it — and one live message per printer, posted once, pinned, edited for
-  ever. What happened to a printer is a line held inside the messages that show it, never a message of its own.
-  The trade is real and the operator took it: Telegram notifies for a message and not for an edit, so a print
-  does not buzz a phone, and the state of the farm is on screen when somebody looks instead of arriving once and
-  scrolling away. Do not re-introduce additive messages, and do not "restore the buzz" without his word.
+- **A group's chat is not a log; a one-to-one chat is.** In a group a chat holds one console message and one
+  message per printer, all edited, and news is a line inside the messages that show the printer. In a one-to-one
+  chat the console is replaced by each command's answer and news arrives as a message, because a person talking
+  to this bot on their own must be told, and Telegram announces a message and not an edit. Three separate
+  attempts to make an edit count as an answer — 0.3.1, 0.3.2 and 0.3.5 — each came back from the operator's phone
+  as "nothing happened". Do not restore either earlier model without his word: there were two, one message per
+  event and one message for everything, and both are in `docs/messages.md` as history.
 - **Never present a remembered value as now.** A printer that is not connected, or whose newest fact is
   older than `printer.StaleAfter`, says `not reporting` and how long. A terminal word (`FINISHED`,
   `STOPPED`) is a fact no later reading can retract, so it is held rather than cleared.

@@ -82,10 +82,17 @@ const (
 	VolumeOff    = "off"
 )
 
-// AttentionRepeat is how often one printer may repeat a "needs you" message.
-// A dialog that stays up for an hour is one printer asking once every ten
-// minutes, not sixty times.
-const AttentionRepeat = 10 * time.Minute
+// How often one printer may repeat a "needs you" line.
+//
+// The operator set these on 2026-12-11: a dialog that stays up is worth a reminder every half
+// hour while it is fresh, and once an hour after that. The first two hours are when somebody is
+// probably still in the room and the machine is holding a print; after that it is a machine
+// somebody has decided to leave, and an alarm clock that keeps ringing is one they turn off.
+const (
+	AttentionRepeat    = 30 * time.Minute
+	AttentionSettlesAt = 2 * time.Hour
+	AttentionLater     = time.Hour
+)
 
 // ResumeAfter is how long an interrupted print may take to come back and still
 // read as the same print carrying on.
@@ -218,6 +225,7 @@ type Notifier struct {
 
 	mu           sync.Mutex
 	attention    map[string]time.Time
+	opened       map[string]time.Time
 	interrupted  map[string]interruption
 	running      map[string]string
 	startedAt    map[string]time.Time
@@ -272,6 +280,7 @@ func New(options Options, line Line) *Notifier {
 		line:        line,
 		outbox:      options.Outbox,
 		attention:   map[string]time.Time{},
+		opened:      map[string]time.Time{},
 		interrupted: map[string]interruption{},
 		running:     map[string]string{},
 		startedAt:   map[string]time.Time{},
@@ -361,7 +370,7 @@ func (n *Notifier) WentQuiet(deviceID, name string, silent time.Duration) {
 			continue
 		}
 
-		n.contact(chat, deviceID, text, string(events.IssuesChanged))
+		n.post(chat, deviceID, text, string(events.IssuesChanged), "")
 	}
 }
 
@@ -388,7 +397,7 @@ func (n *Notifier) ReportingAgain(deviceID, name string) {
 			continue
 		}
 
-		n.contact(chat, deviceID, text, string(events.IssuesChanged))
+		n.post(chat, deviceID, text, string(events.IssuesChanged), "")
 	}
 }
 
@@ -470,34 +479,6 @@ func (n *Notifier) warnNoChat() {
 // store that cannot be written does not swallow the line — an install with no data
 // directory still has to work — so the failure is one line in the log and the notice
 // goes ahead, which draws the card without the news.
-// contact says one thing about a printer's contact in one chat: a message where the chat is
-// one person, and a line inside the printer's message where it is a group's board.
-//
-// The split is the same one the bot makes for its own answers. A person talking to this bot
-// one-to-one is owed an answer they can notice — Telegram announces a message and says
-// nothing when a message is edited, so a line about a printer going away is invisible unless
-// somebody happens to be looking at that card. A group is a board everybody reads in place,
-// and a message per printer dropping off would be a chat nobody can follow.
-func (n *Notifier) contact(chatID int64, deviceID, text, kind string) {
-	if n.options.Say != nil && n.options.Private != nil && n.options.Private(chatID) {
-		if err := n.options.Say(chatID, text); err != nil {
-			n.options.Logf("the message to chat %d about printer %q was not queued: %v", chatID, deviceID, err)
-
-			return
-		}
-
-		n.mu.Lock()
-		n.sent++
-		n.mu.Unlock()
-
-		n.options.Logf("sent to chat %d: %s", chatID, clipText(text, 80))
-
-		return
-	}
-
-	n.post(chatID, deviceID, text, kind, "")
-}
-
 func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 	now := n.options.Now().UTC()
 
@@ -520,6 +501,16 @@ func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 		}
 	}
 
+	// A one-to-one chat is a conversation, so the news is a message: the phone announces it and
+	// the person can scroll back to it on Saturday. A group is a board read in place, so the news
+	// is a line inside the message that shows the printer — a message per printer per event would
+	// bury the conversation the group exists for.
+	if n.options.Say != nil && n.options.Private != nil && n.options.Private(chatID) {
+		n.tell(chatID, deviceID, text, id)
+
+		return
+	}
+
 	if n.line != nil {
 		n.line.Notice(chatID, deviceID)
 	}
@@ -536,6 +527,37 @@ func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 	}
 
 	n.options.Logf("written for chat %d and printer %q: %s", chatID, deviceID, clipText(text, 80))
+}
+
+// tell sends one piece of news as a message of its own, and drops its row once Telegram has
+// taken it.
+//
+// The row is written before the send and removed after it returns, which is the same durability
+// a line has: a process killed between the two replays the message at the next start rather than
+// losing it. A 429 or a timeout leaves the row where it is, and the replay sends it — one message,
+// late, which is the cheaper failure than one message that never arrived.
+func (n *Notifier) tell(chatID int64, deviceID, text, id string) {
+	if err := n.options.Say(chatID, text); err != nil {
+		n.mu.Lock()
+		n.failed++
+		n.mu.Unlock()
+
+		n.options.Logf("the message to chat %d about printer %q was not delivered: %v", chatID, deviceID, err)
+
+		return
+	}
+
+	n.mu.Lock()
+	n.sent++
+	n.mu.Unlock()
+
+	if id != "" && n.outbox != nil {
+		if err := n.outbox.Done(id); err != nil {
+			n.options.Logf("the message to chat %d was delivered and its row could not be removed: %v", chatID, err)
+		}
+	}
+
+	n.options.Logf("sent to chat %d: %s", chatID, clipText(text, 80))
 }
 
 // warnOutbox says once that a line could not be written down, and the notice goes
@@ -608,6 +630,25 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 			continue
 		}
 
+		// A row is replayed as whatever it was: a message in a one-to-one chat, a line in a group.
+		// Sending the message here and dropping its row on success is the same bargain the first
+		// attempt made, one process later.
+		if n.options.Say != nil && n.options.Private != nil && n.options.Private(held.ChatID) {
+			if err := n.options.Say(held.ChatID, held.Text); err != nil {
+				n.options.Logf("a message for chat %d could not be sent again: %v", held.ChatID, err)
+
+				continue
+			}
+
+			if err := n.outbox.Done(held.ID); err != nil {
+				n.options.Logf("a replayed message for chat %d could not be dropped: %v", held.ChatID, err)
+			}
+
+			replayed++
+
+			continue
+		}
+
 		if n.line != nil {
 			n.line.Notice(held.ChatID, held.DeviceID)
 		}
@@ -649,8 +690,18 @@ func (n *Notifier) first(held events.Event) bool {
 
 	key := attentionKey(held)
 
-	if last, asked := n.attention[key]; asked && now.Sub(last) < AttentionRepeat {
+	window := AttentionRepeat
+
+	if opened, asked := n.opened[key]; asked && now.Sub(opened) >= AttentionSettlesAt {
+		window = AttentionLater
+	}
+
+	if last, asked := n.attention[key]; asked && now.Sub(last) < window {
 		return false
+	}
+
+	if _, asked := n.opened[key]; !asked {
+		n.opened[key] = now
 	}
 
 	n.attention[key] = now

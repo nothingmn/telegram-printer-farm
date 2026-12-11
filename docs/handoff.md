@@ -198,7 +198,14 @@ test fail, restoring, and re-running the whole suite.
 8. A message that is not a command refreshes the fleet in the console. It is an edit of the console,
    so it adds nothing to a chat carrying ordinary conversation.
 9. Snapshots are out of this build.
-10. What a device reports as a dialog is bounded where it is read: the code, each button label, the
+10. **A one-to-one chat is a conversation; a group is a board.** In a one-to-one chat a command's answer is a
+    fresh console message (the one it replaces is removed) and every piece of news — started, finished,
+    failed, cancelled, needs you, went away, came back — is a message of its own. In a group the console is
+    edited in place and news is a line inside the printer's message. The reason is Telegram's: a message is
+    announced and an edit is not, so an edit answers only somebody who happens to be looking at that message.
+    Three attempts to make an edit count as an answer were reported back from the operator's phone as
+    "nothing", which is the whole case for the split. `docs/messages.md` is the authority.
+11. What a device reports as a dialog is bounded where it is read: the code, each button label, the
     heading and the body are folded onto one line and cut to 32, 64, 100 and 200 characters, the
     ellipsis counted inside the limit. The dialog id is not touched, because an answer carries it back.
     The same fields on the event frame are bounded to the same ceilings, so a card and a notification

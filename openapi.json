@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "telegram-printer-farm",
-    "version": "0.3.12",
+    "version": "0.4.0",
     "description": "The routes telegram-printer-farm serves. Every path is relative to the mount the host assigns, and the host serves this document rebased under it at <mount>/openapi.json. Every read asks the host whether the caller may configure this module, which is the permission that already guards changing it; printers a caller may not see are absent from GET /status rather than present and empty. The module's real surface is Telegram: these routes are for the operator's own page and for a script that would rather paste a user id than press a button."
   },
   "paths": {

@@ -543,3 +543,63 @@ func TestAPrinterComingBackIsAMessageInAPrivateChat(t *testing.T) {
 		t.Fatalf("the messages are %q", said)
 	}
 }
+
+// TestAFinishedPrintIsAMessageInAPrivateChat is the rule the operator settled on 2026-12-11: every
+// event is a message in a one-to-one chat, so the phone announces it and the chat keeps a log he
+// can scroll back through. The contact wobble keeps its own eight-hour window; this is the news
+// that is not a wobble.
+func TestAFinishedPrintIsAMessageInAPrivateChat(t *testing.T) {
+	held := &poster{}
+	said := []string{}
+
+	notified := notifier(held, notify.Options{
+		Chats:   func() []int64 { return []int64{42} },
+		Private: func(int64) bool { return true },
+		Say: func(_ int64, text string) error {
+			said = append(said, text)
+
+			return nil
+		},
+	})
+
+	notified.Announce(finished("fence.gcode"))
+
+	if len(said) != 1 {
+		t.Fatalf("%d messages for a finished print, want 1: %q", len(said), said)
+	}
+
+	if !strings.Contains(said[0], "finished") || !strings.Contains(said[0], "fence.gcode") {
+		t.Fatalf("the message reads %q", said[0])
+	}
+
+	if rows := held.messages(); len(rows) != 0 {
+		t.Fatalf("a private chat got %d lines as well as the message", len(rows))
+	}
+}
+
+// TestAFinishedPrintIsALineInAGroup is the other half: the board carries it in place.
+func TestAFinishedPrintIsALineInAGroup(t *testing.T) {
+	held := &poster{}
+	said := []string{}
+
+	notified := notifier(held, notify.Options{
+		Chats:   func() []int64 { return []int64{-100} },
+		Private: func(int64) bool { return false },
+		Say: func(_ int64, text string) error {
+			said = append(said, text)
+
+			return nil
+		},
+	})
+
+	notified.Announce(finished("fence.gcode"))
+
+	if len(said) != 0 {
+		t.Fatalf("a group got %d messages for a finished print", len(said))
+	}
+
+	rows := held.messages()
+	if len(rows) != 1 || !strings.Contains(rows[0].text, "finished") {
+		t.Fatalf("the group's line reads %+v", rows)
+	}
+}
