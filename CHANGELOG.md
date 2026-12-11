@@ -7,6 +7,16 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.5 - 2026-12-11
+
+### Changed
+
+- A news message now travels on the queue's notification half. A full queue discards a board repaint to
+  make room for it instead of refusing the news, which is what the queue was designed to do and what
+  nothing was using.
+- The failed count on the status route now includes a message that Telegram refused after the queue took
+  it. It used to count only a refusal at the queue, so a message that never arrived could read as sent.
+
 ## 0.4.4 - 2026-12-11
 
 ### Changed

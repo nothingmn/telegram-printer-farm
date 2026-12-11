@@ -14,14 +14,16 @@
 //
 // # One console, one message per printer
 //
-// Every screen is an edit of a message that already exists. A command — /start, the
-// fleet, the prints that ended, the alerts, the people, the help — is answered in the
-// chat's console, which was posted once and is edited for ever. A printer's card lives
-// in that printer's own message, posted the first time the chat saw the printer,
-// pinned so it stays at the top, and edited from then on as the machine moves. What
-// happened to a printer is a line held above its card for a few minutes, not a message
-// of its own. So the chat's history stops growing on its own, and "back" is a button
-// rather than scrolling.
+// A command — /start, the fleet, the prints that ended, the alerts, the people, the help —
+// is answered in the chat's console. A printer's card lives in that printer's own message,
+// posted the first time the chat saw the printer, pinned so it stays at the top, and edited
+// from then on as the machine moves. "Back" is a button rather than scrolling.
+//
+// A one-to-one chat is a conversation and a group is a board: the console is posted fresh in
+// the first and edited in the second, and the news is a message in the first and a line above
+// the card in the second. Telegram announces a message and not an edit, which is the whole
+// reason for the split. `docs/messages.md` is the model; Chat.Fresh and Board.NewsAsMessage are
+// the two switches, and a chat's recorded kind is what sets them.
 //
 // # The guard is read, not encoded
 //

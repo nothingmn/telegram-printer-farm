@@ -173,8 +173,6 @@ type Outbox interface {
 
 // Options is how a notifier is built.
 type Options struct {
-	// FarmName is what the messages call this farm.
-	FarmName string
 	// Chats is every chat the bot speaks in, read at the moment of sending.
 	Chats func() []int64
 	// Volume is one chat's alert volume, in this package's words.
@@ -214,13 +212,15 @@ type Options struct {
 	// keeps every chat on the line, which is what this did before.
 	Private func(chatID int64) bool
 
-	// Say posts one message into a chat and calls delivered once Telegram has taken it.
+	// Say posts one message into a chat and calls receipt with what the send itself answered,
+	// after the attempt: nil for a message Telegram took, and the error for one it did not.
 	//
-	// delivered is where the outbox row is dropped, and it is the same bargain a line makes: the
-	// row goes when the far end accepted the message, not when this process handed it to the
-	// queue. A process killed in between replays the message at the next start. Nil leaves every
-	// chat on the line, which is what a test that never sets it expects.
-	Say func(chatID int64, text string, delivered func() error) error
+	// receipt is where the outbox row is dropped on success and where a failure is counted, and
+	// it is the same bargain a line makes: the row goes when the far end accepted the message,
+	// not when this process handed it to the queue. A send the queue has to keep for later leaves
+	// the row where it is, and the next start replays it. Nil leaves every chat on the line, which
+	// is what a test that never sets it expects.
+	Say func(chatID int64, text string, receipt func(error)) error
 }
 
 // Notifier turns events into lines, and decides which chats and printers get them.
@@ -580,12 +580,12 @@ func (n *Notifier) tell(chatID int64, deviceID, text, id, kind string) {
 		text += "\n\nThe card for this printer has the buttons."
 	}
 
-	if err := n.options.Say(chatID, text, n.delivered(id, chatID)); err != nil {
+	if err := n.options.Say(chatID, text, n.receipt(id, chatID, deviceID, text)); err != nil {
 		n.mu.Lock()
 		n.failed++
 		n.mu.Unlock()
 
-		n.options.Logf("the message to chat %d about printer %q was not delivered: %v", chatID, deviceID, err)
+		n.options.Logf("the message to chat %d about printer %q was not queued: %v", chatID, deviceID, err)
 
 		return
 	}
@@ -597,23 +597,27 @@ func (n *Notifier) tell(chatID int64, deviceID, text, id, kind string) {
 	n.options.Logf("queued for chat %d: %s", chatID, clipText(text, 80))
 }
 
-// delivered is what the sender calls once Telegram has taken a message: it drops the row that
-// promised it. Nil when there is no row, which is the shape of a module with nowhere to keep one.
-func (n *Notifier) delivered(id string, chatID int64) func() error {
-	if id == "" || n.outbox == nil {
-		return nil
-	}
+// receipt is what the sender reports back once the attempt has been made: the row that promised the
+// message goes on success, and a failure is counted and left for the next start to replay.
+func (n *Notifier) receipt(id string, chatID int64, deviceID, text string) func(error) {
+	return func(err error) {
+		if err != nil {
+			n.mu.Lock()
+			n.failed++
+			n.mu.Unlock()
 
-	return func() error {
-		if err := n.outbox.Done(id); err != nil {
-			n.options.Logf("the message to chat %d was delivered and its row could not be removed: %v", chatID, err)
+			n.options.Logf("could not deliver to chat %d the news about printer %q: %v", chatID, deviceID, err)
 
-			return err
+			return
 		}
 
-		n.options.Logf("delivered to chat %d: %s", chatID, id)
+		if id != "" && n.outbox != nil {
+			if err := n.outbox.Done(id); err != nil {
+				n.options.Logf("the message to chat %d was delivered and its row could not be removed: %v", chatID, err)
+			}
+		}
 
-		return nil
+		n.options.Logf("delivered to chat %d: %s", chatID, clipText(text, 80))
 	}
 }
 
@@ -691,7 +695,11 @@ func (n *Notifier) Resume() (replayed, dropped int) {
 		// farm in any chat, a line in a group. Sending the message here and dropping its row on
 		// success is the same bargain the first attempt made, one process later.
 		if held.DeviceID == "" || n.speaksPrivately(held.ChatID) {
-			if err := n.options.Say(held.ChatID, held.Text, n.delivered(held.ID, held.ChatID)); err != nil {
+			if n.options.Say == nil {
+				continue
+			}
+
+			if err := n.options.Say(held.ChatID, held.Text, n.receipt(held.ID, held.ChatID, held.DeviceID, held.Text)); err != nil {
 				n.options.Logf("a message for chat %d could not be sent again: %v", held.ChatID, err)
 
 				continue

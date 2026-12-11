@@ -17,14 +17,20 @@ import (
 //
 // # One console, one message per printer
 //
-// Every screen is an edit of a message that already exists. The console is the
-// chat's own screen — the menu, the fleet, the prints that ended, the alerts, the
-// people — and a command typed in the chat is answered there. A printer's card is
-// not a screen the console ever shows: it lives in that printer's own message, which
-// was posted the first time the chat saw the printer, is pinned so it stays at the
-// top of the chat, and is edited for ever afterwards. Nothing accumulates, and the
-// state of the farm is one screen plus one card per machine rather than a scroll of
-// snapshots somebody has to clear.
+// A chat holds one console and one message per printer. The console is the chat's own
+// screen — the menu, the fleet, the prints that ended, the alerts, the people — and a
+// command typed in the chat is answered there. A printer's card lives in that printer's
+// own message, posted the first time the chat saw the printer, pinned so it stays at the
+// top, and edited for ever afterwards.
+//
+// Which of the two is edited and which is posted depends on the chat, and the operator
+// decided it on 2026-12-11. A GROUP edits its console in place: it is a board everybody
+// reads where it sits, and a message per command would bury the conversation. A
+// ONE-TO-ONE chat posts a fresh console for each command and removes the one it replaces,
+// because Telegram announces a message and says nothing when a message is edited — an
+// edit answers only somebody who happens to be looking at that message. `docs/messages.md`
+// is the authority; Chat.Fresh is the switch, and only a handler sets it. The repainter
+// never does: a printer changing must not delete and repost a message under a thumb.
 //
 // # Where the ids live
 //
@@ -36,12 +42,15 @@ import (
 //
 // # The lines above a card
 //
-// What happened to a printer — a print that started, one that ended, a machine asking
-// for a person, one that went quiet — is not a message of its own any more. It is a
-// line held above that printer's card for a few minutes and then dropped. The lines
-// are written down in the store before they are shown (see internal/notify), and this
-// is the one place that puts them on a message and, once the edit has landed, takes
-// the rows away.
+// In a group, what happened to a printer — a print that started, one that ended, a machine
+// asking for a person, one that went quiet — is a line held above that printer's card for a
+// few minutes and then dropped. The lines are written down in the store before they are shown
+// (see internal/notify), and this is the one place that puts them on a message and, once the
+// edit has landed, takes the rows away.
+//
+// A one-to-one chat is sent the same news as messages, so it draws no lines at all: the board
+// asks NewsAsMessage and leaves the block out, because one event said twice is what made a
+// filament dialog read twice in the operator's chat.
 type Board struct {
 	store  *store.Store
 	queue  Queue

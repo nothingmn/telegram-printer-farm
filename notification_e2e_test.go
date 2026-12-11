@@ -134,7 +134,6 @@ func newRig(t *testing.T, st *store.Store) *rig {
 	held := &rig{sink: sink, board: board, store: st, chatID: rigChat}
 
 	held.notify = notify.New(notify.Options{
-		FarmName: "Robs Home",
 		Chats:    func() []int64 { return st.Doc().FarmChats() },
 		Volume:   st.Doc().Volume,
 		Muted:    st.Doc().Muted,
@@ -278,12 +277,11 @@ func TestALineThatNeverReachedAMessageSurvivesTheProcessThatQueuedIt(t *testing.
 	// A notifier with no line at all: the row is written down and nothing is asked to
 	// draw it, which is exactly the instant a kill lands in.
 	written := notify.New(notify.Options{
-		FarmName: "Robs Home",
-		Chats:    func() []int64 { return first.Doc().FarmChats() },
-		Volume:   first.Doc().Volume,
-		Muted:    first.Doc().Muted,
-		Outbox:   storeOutbox{first},
-		Logf:     t.Logf,
+		Chats:  func() []int64 { return first.Doc().FarmChats() },
+		Volume: first.Doc().Volume,
+		Muted:  first.Doc().Muted,
+		Outbox: storeOutbox{first},
+		Logf:   t.Logf,
 	}, nil)
 
 	written.Announce(events.Event{

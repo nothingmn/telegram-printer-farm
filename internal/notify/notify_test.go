@@ -89,10 +89,6 @@ func (p *poster) delivered() {
 
 // notifier builds one over a single chat with the default volume.
 func notifier(p *poster, options notify.Options) *notify.Notifier {
-	if options.FarmName == "" {
-		options.FarmName = "Garage farm"
-	}
-
 	if options.Chats == nil {
 		options.Chats = func() []int64 { return []int64{-100} }
 	}

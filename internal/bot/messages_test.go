@@ -80,14 +80,13 @@ func (h *harness) withLines() (*notify.Notifier, *Repainter) {
 	repainter := h.repainter()
 
 	return notify.New(notify.Options{
-		FarmName: h.chat.FarmName,
-		Chats:    func() []int64 { return []int64{h.chat.ChatID} },
-		Volume:   h.store.Doc().Volume,
-		Muted:    h.store.Doc().Muted,
-		Code:     Code,
-		Now:      h.clock.now,
-		Outbox:   storeOutbox{h.store},
-		Logf:     h.logs.logf,
+		Chats:  func() []int64 { return []int64{h.chat.ChatID} },
+		Volume: h.store.Doc().Volume,
+		Muted:  h.store.Doc().Muted,
+		Code:   Code,
+		Now:    h.clock.now,
+		Outbox: storeOutbox{h.store},
+		Logf:   h.logs.logf,
 	}, markLine{repainter}), repainter
 }
 

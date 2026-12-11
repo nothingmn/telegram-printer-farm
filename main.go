@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.4.4")
+	release = extension.Version("0.4.5")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -472,11 +472,10 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		// with the process. A module with no data directory has nowhere to write one,
 		// says so once, and draws the card without the news.
 		next.notifier = notify.New(notify.Options{
-			FarmName: sent.FarmName,
-			Chats:    next.auth.FarmChats,
-			Volume:   next.volume,
-			Muted:    next.muted,
-			Code:     bot.Code,
+			Chats:  next.auth.FarmChats,
+			Volume: next.volume,
+			Muted:  next.muted,
+			Code:   bot.Code,
 			// The `issues.changed` frame this host publishes carries the dialog's
 			// code and no button list, so a needs-you line would name buttons the
 			// card then did not draw. The buttons are in the state tree — the same
@@ -514,21 +513,11 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 				// read as one person rather than as a group.
 				return kind == "" || kind == "private"
 			},
-			Say: func(chatID int64, text string, delivered func() error) error {
-				return next.queue.Enqueue(chatID, func(ctx context.Context) (telegram.Message, error) {
-					sent, err := next.client.SendMessage(ctx, telegram.SendMessageParams{ChatID: chatID, Text: text})
-					if err != nil {
-						return sent, err
-					}
-
-					// The row that promised this message goes only now, which is what makes a
-					// message as durable as a line: a process killed before this replays it.
-					if delivered != nil {
-						_ = delivered()
-					}
-
-					return sent, nil
-				})
+			// SendThen is the queue's notification half: the job is kept, so a full queue
+			// discards a repaint to make room for it, and the receipt is what says the message
+			// arrived. A message is not a repaint — the next reading cannot recompute it.
+			Say: func(chatID int64, text string, receipt func(error)) error {
+				return next.queue.SendThen(chatID, text, nil, receipt)
 			},
 			Logf: logf,
 		}, lineNotice{next.repaint})

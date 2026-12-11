@@ -472,11 +472,11 @@ func TestAPrinterGoingAwayIsAMessageInAPrivateChat(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, text string, delivered func() error) error {
+		Say: func(_ int64, text string, receipt func(error)) error {
 			said = append(said, text)
 
-			if delivered != nil {
-				return delivered()
+			if receipt != nil {
+				receipt(nil)
 			}
 
 			return nil
@@ -507,11 +507,11 @@ func TestAPrinterGoingAwayIsALineInAGroup(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{-100} },
 		Private: func(int64) bool { return false },
-		Say: func(_ int64, text string, delivered func() error) error {
+		Say: func(_ int64, text string, receipt func(error)) error {
 			said = append(said, text)
 
-			if delivered != nil {
-				return delivered()
+			if receipt != nil {
+				receipt(nil)
 			}
 
 			return nil
@@ -539,11 +539,11 @@ func TestAPrinterComingBackIsAMessageInAPrivateChat(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, text string, delivered func() error) error {
+		Say: func(_ int64, text string, receipt func(error)) error {
 			said = append(said, text)
 
-			if delivered != nil {
-				return delivered()
+			if receipt != nil {
+				receipt(nil)
 			}
 
 			return nil
@@ -568,11 +568,11 @@ func TestAFinishedPrintIsAMessageInAPrivateChat(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, text string, delivered func() error) error {
+		Say: func(_ int64, text string, receipt func(error)) error {
 			said = append(said, text)
 
-			if delivered != nil {
-				return delivered()
+			if receipt != nil {
+				receipt(nil)
 			}
 
 			return nil
@@ -602,11 +602,11 @@ func TestAFinishedPrintIsALineInAGroup(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{-100} },
 		Private: func(int64) bool { return false },
-		Say: func(_ int64, text string, delivered func() error) error {
+		Say: func(_ int64, text string, receipt func(error)) error {
 			said = append(said, text)
 
-			if delivered != nil {
-				return delivered()
+			if receipt != nil {
+				receipt(nil)
 			}
 
 			return nil
@@ -634,9 +634,13 @@ func TestAMessageKeepsItsRowUntilTelegramTakesIt(t *testing.T) {
 	notified := notifier(held, notify.Options{
 		Chats:   func() []int64 { return []int64{42} },
 		Private: func(int64) bool { return true },
-		Say: func(_ int64, _ string, _ func() error) error {
+		Say: func(_ int64, _ string, receipt func(error)) error {
 			// The send queue took it and Telegram never answered.
-			return errors.New("429: too many requests")
+			if receipt != nil {
+				receipt(errors.New("429: too many requests"))
+			}
+
+			return nil
 		},
 	})
 
