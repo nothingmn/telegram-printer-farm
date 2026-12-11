@@ -192,6 +192,67 @@ func (b *Board) Paint(chatID int64, device string, build Builder) error {
 	})
 }
 
+// Repost draws a screen as a NEW message, replacing the one the chat held for it.
+//
+// A person's chat can lose this module's messages without the module hearing a word:
+// Telegram sends a bot no event when somebody clears their history, and an edit to a
+// message they have hidden still answers success. So a request for a card — a press on
+// the printer, or /card — posts it rather than editing it, and the answer is visible
+// whatever became of the last one. The message it replaces is deleted when Telegram
+// still has it, and the new one is pinned exactly as a first post is.
+func (b *Board) Repost(chatID int64, device string, build Builder) error {
+	return b.queue.EnqueueCoalesced(chatID, coalesceKey(device), func(ctx context.Context) (telegram.Message, error) {
+		page, err := build(ctx)
+		if err != nil {
+			if errors.Is(err, ErrNoPaint) {
+				return telegram.Message{}, nil
+			}
+
+			b.logf("the screen for chat %d could not be built: %v", chatID, err)
+
+			return telegram.Message{}, err
+		}
+
+		target := device
+		if page.Device != "" {
+			target = page.Device
+		}
+
+		if page.Device == "" {
+			// A screen that does not name a printer has no message of its own to
+			// replace: the page for a machine that has left the farm is drawn where
+			// the press came from, as it always was.
+			return b.paint(ctx, chatID, target, page)
+		}
+
+		held, known := b.View(chatID, target)
+		if known && held.MessageID != 0 {
+			if err := b.client.DeleteMessage(ctx, chatID, held.MessageID); err != nil {
+				// A message the person already cleared is not a failure: the point of
+				// this path is that the new one is posted regardless.
+				b.logf("the message chat %d held for printer %q could not be removed, and the card is posted anyway: %v",
+					chatID, target, err)
+			}
+		}
+
+		if b.store != nil {
+			if err := b.store.Update(func(doc *store.Document) error {
+				doc.ForgetView(chatID, target)
+
+				return nil
+			}); err != nil {
+				b.logf("the message id chat %d held for printer %q could not be forgotten: %v", chatID, target, err)
+			}
+		}
+
+		b.mu.Lock()
+		delete(b.shown, boardKey{chat: chatID, device: target})
+		b.mu.Unlock()
+
+		return b.paint(ctx, chatID, target, page)
+	})
+}
+
 // paint is the edit itself, once the screen is built and the message it belongs in is
 // known. It runs on the send queue's goroutine.
 func (b *Board) paint(ctx context.Context, chatID int64, device string, page Page) (telegram.Message, error) {

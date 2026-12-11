@@ -1002,6 +1002,24 @@ func (d *Document) SetView(view View) {
 
 // ForgetChatViews drops every message one chat holds, the console and its printers.
 //
+// ForgetView drops one message from a chat's record, the console when device is empty
+// and that printer's card when it is not.
+//
+// It is what lets a request for a card post a fresh one: the board remembers the id it
+// posts, and forgetting the row is what makes the next paint post rather than edit. The
+// message itself is deleted by the caller that asked for it.
+func (d *Document) ForgetView(chatID int64, device string) {
+	kept := d.Views[:0]
+
+	for _, held := range d.Views {
+		if held.ChatID != chatID || held.Device != device {
+			kept = append(kept, held)
+		}
+	}
+
+	d.Views = kept
+}
+
 // There is no per-message forget: a message a person deleted is not forgotten and
 // reposted, which is what the board does when an edit is refused because the message
 // is gone. A chat that stops being one this bot speaks in is the case this is for.

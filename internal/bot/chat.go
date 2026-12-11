@@ -225,6 +225,17 @@ func (c *Chat) Paint(build Builder) error {
 // It is read from the store by the message id the press carries, which is the only
 // thing about a press that says which of a chat's messages it was on: the callback
 // payload names a printer, and a message already knows which printer it is about.
+// Repost answers with a screen as a new message, replacing the one this chat held for
+// it. It is what a request for a card does, so that a chat whose messages were cleared
+// can be restored by asking rather than by restarting anything.
+func (c *Chat) Repost(build Builder) error {
+	if c.Board == nil {
+		return fmt.Errorf("bot: this handler has no board to repost")
+	}
+
+	return c.Board.Repost(c.ChatID, c.device(), build)
+}
+
 func (c *Chat) device() string {
 	if c.Board == nil || c.MessageID == 0 {
 		return ""

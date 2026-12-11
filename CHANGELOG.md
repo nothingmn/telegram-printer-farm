@@ -7,6 +7,21 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.1 - 2026-12-11
+
+### Fixed
+
+- Asking for a printer's card posts a fresh one, and removes the one it replaces. Pressing
+  a printer from the fleet, and every other path that opens a card, now answers with a new
+  message instead of editing the old. Telegram sends a bot no event when somebody clears
+  their chat history, and an edit to a hidden message still answers success, so before this
+  a cleared chat looked like a module that had stopped working and only a restart helped.
+  Now the press is the recovery.
+- Every message the module posts for a printer is pinned, including one posted because the
+  message it replaced no longer existed.
+- A card for a printer that has left the farm is still drawn in the message it was pressed
+  in, because there is no such printer to post a card for.
+
 ## 0.3.0 - 2026-12-10
 
 ### Changed

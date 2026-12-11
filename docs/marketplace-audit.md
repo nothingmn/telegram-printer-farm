@@ -304,3 +304,11 @@ edit that did not travel in a send. `python3 manifest-ceilings.py module.yaml` a
   above rests on the harness, the fakes and the `httptest` server in `internal/telegram`.
 - The pin is declared by host and port, which is what the manifest can express; a reviewer looking
   for `pinChatMessage` by name will not find it in `sends:`, because no printer data is in it.
+
+## 0.3.1 — a card can be asked for again
+
+| what | why | held by |
+|---|---|---|
+| asking for a card posts it fresh, deleting the one it replaces | Telegram tells a bot nothing when a person clears their history, and an edit to a hidden message succeeds, so the module could not see its card had become invisible | `TestACommandIsAnsweredWhereThePersonIsLooking`, `TestAPrintersMessageIsOnePerPrinter` (reopening posts a fresh card and the replaced one is removed) |
+| a printer that has left the farm is answered in place | there is no printer to post a card for | `TestAPressOnACardWhosePrinterHasGoneDrawsInThatMessage` |
+| every posted printer message is pinned | a card nobody can find is a card nobody has | `TestAPrintersMessageIsPinnedOnceHoweverOftenItMoves`, `TestARefusedPinDoesNotBreakTheCard` |

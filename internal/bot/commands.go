@@ -175,8 +175,22 @@ func help(_ context.Context, chat *Chat) error {
 
 // card paints one printer's card, and is what a name button and a notification's
 // [Card] button both open.
+// card answers a request for one printer's card, and posts it rather than editing the
+// card it last posted. Pressing a printer is how a person gets its card back after
+// clearing their chat, and an edit into a message they cannot see would look like a
+// module that had stopped working.
 func card(chat *Chat, code string) error {
-	return chat.Paint(func(ctx context.Context) (Page, error) {
+	// A printer that has left the farm has no card anybody can ask for again, so the
+	// message the press came from is answered in place. A card that can still be drawn
+	// is posted fresh, and the one it replaces removed: that is what makes a chat whose
+	// messages were cleared recoverable by asking for the printer again.
+	if _, known := Resolve(code, chat.Farm.Snapshots()); !known {
+		return chat.Paint(func(ctx context.Context) (Page, error) {
+			return gonePage(chat.FarmName, chat.device()), nil
+		})
+	}
+
+	return chat.Repost(func(ctx context.Context) (Page, error) {
 		snapshot, known := Resolve(code, chat.Farm.Snapshots())
 		if !known {
 			// The printer has left the farm, and the message this press came from is

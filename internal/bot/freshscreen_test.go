@@ -176,13 +176,20 @@ func TestAPrintersMessageIsOnePerPrinter(t *testing.T) {
 		t.Fatalf("the pins were %v, want one per printer", h.sender.pinned)
 	}
 
-	// A second visit to a printer that already has a message is an edit.
+	// A second visit to a printer posts its card again, and takes the one it replaces
+	// out of the chat. That is what makes a cleared chat recoverable: Telegram sends a
+	// bot no event when somebody clears their history, so asking for the card has to be
+	// enough, and an edit into a message they cannot see would look like a dead module.
 	if err := card(h.chat, Code("abc")); err != nil {
 		t.Fatalf("open the first card again: %v", err)
 	}
 
-	if sends := h.sendsIn(h.chat.ChatID); sends != 2 {
-		t.Fatalf("reopening a printer posted a third message: %d in this chat", sends)
+	if sends := h.sendsIn(h.chat.ChatID); sends != 3 {
+		t.Fatalf("reopening a printer posts a fresh card: %d messages in this chat, want 3", sends)
+	}
+
+	if len(h.sender.deleted) != 1 {
+		t.Fatalf("the card it replaced was not removed: %v", h.sender.deleted)
 	}
 }
 
