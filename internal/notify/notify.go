@@ -197,6 +197,17 @@ type Options struct {
 	// chat it may not: a row written before somebody was removed is not news for
 	// them afterwards. Nil allows every chat, which is what a test wants.
 	SpeaksIn func(chatID int64) bool
+
+	// Private reports whether a chat is one person talking to this bot rather than a
+	// group reading a board. News about a printer losing contact is posted there as a
+	// message of its own, because a message is the only thing Telegram announces; in a
+	// group the same news stays a line inside the message that shows the printer. Nil
+	// keeps every chat on the line, which is what this did before.
+	Private func(chatID int64) bool
+
+	// Say posts one message into a chat. Nil leaves every chat on the line, which is
+	// what a test that never sets it expects.
+	Say func(chatID int64, text string) error
 }
 
 // Notifier turns events into lines, and decides which chats and printers get them.
@@ -350,7 +361,7 @@ func (n *Notifier) WentQuiet(deviceID, name string, silent time.Duration) {
 			continue
 		}
 
-		n.post(chat, deviceID, text, string(events.IssuesChanged), "")
+		n.contact(chat, deviceID, text, string(events.IssuesChanged))
 	}
 }
 
@@ -377,7 +388,7 @@ func (n *Notifier) ReportingAgain(deviceID, name string) {
 			continue
 		}
 
-		n.post(chat, deviceID, text, string(events.IssuesChanged), "")
+		n.contact(chat, deviceID, text, string(events.IssuesChanged))
 	}
 }
 
@@ -459,6 +470,34 @@ func (n *Notifier) warnNoChat() {
 // store that cannot be written does not swallow the line — an install with no data
 // directory still has to work — so the failure is one line in the log and the notice
 // goes ahead, which draws the card without the news.
+// contact says one thing about a printer's contact in one chat: a message where the chat is
+// one person, and a line inside the printer's message where it is a group's board.
+//
+// The split is the same one the bot makes for its own answers. A person talking to this bot
+// one-to-one is owed an answer they can notice — Telegram announces a message and says
+// nothing when a message is edited, so a line about a printer going away is invisible unless
+// somebody happens to be looking at that card. A group is a board everybody reads in place,
+// and a message per printer dropping off would be a chat nobody can follow.
+func (n *Notifier) contact(chatID int64, deviceID, text, kind string) {
+	if n.options.Say != nil && n.options.Private != nil && n.options.Private(chatID) {
+		if err := n.options.Say(chatID, text); err != nil {
+			n.options.Logf("the message to chat %d about printer %q was not queued: %v", chatID, deviceID, err)
+
+			return
+		}
+
+		n.mu.Lock()
+		n.sent++
+		n.mu.Unlock()
+
+		n.options.Logf("sent to chat %d: %s", chatID, clipText(text, 80))
+
+		return
+	}
+
+	n.post(chatID, deviceID, text, kind, "")
+}
+
 func (n *Notifier) post(chatID int64, deviceID, text, kind, jobID string) {
 	now := n.options.Now().UTC()
 

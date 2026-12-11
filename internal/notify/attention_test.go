@@ -459,3 +459,87 @@ func TestANeedsYouLineWithNoLiveLabelsNamesNobody(t *testing.T) {
 		t.Fatalf("a line with no buttons still names some: %q", messages[0].text)
 	}
 }
+
+// TestAPrinterGoingAwayIsAMessageInAPrivateChat is the operator's report: the printer came back
+// and the chat said nothing, because the line was an edit of the card and Telegram announces no
+// edit. A private chat now gets a message; a group keeps the line, because a message per printer
+// per wobble is a chat nobody can follow.
+func TestAPrinterGoingAwayIsAMessageInAPrivateChat(t *testing.T) {
+	held := &poster{}
+	said := []string{}
+
+	notified := notifier(held, notify.Options{
+		Chats:   func() []int64 { return []int64{42} },
+		Private: func(int64) bool { return true },
+		Say: func(_ int64, text string) error {
+			said = append(said, text)
+
+			return nil
+		},
+	})
+
+	notified.WentQuiet("abc", "Hermes MK4", 17*time.Hour)
+
+	if len(said) != 1 {
+		t.Fatalf("%d messages were posted for a printer going quiet, want 1", len(said))
+	}
+
+	if !strings.Contains(said[0], "not reporting") || !strings.Contains(said[0], "Hermes MK4") {
+		t.Fatalf("the message reads %q", said[0])
+	}
+
+	if rows := held.messages(); len(rows) != 0 {
+		t.Fatalf("a private chat got %d lines as well as the message", len(rows))
+	}
+}
+
+// TestAPrinterGoingAwayIsALineInAGroup holds the other half: a group's board carries the news
+// in place, and nothing is posted.
+func TestAPrinterGoingAwayIsALineInAGroup(t *testing.T) {
+	held := &poster{}
+	said := []string{}
+
+	notified := notifier(held, notify.Options{
+		Chats:   func() []int64 { return []int64{-100} },
+		Private: func(int64) bool { return false },
+		Say: func(_ int64, text string) error {
+			said = append(said, text)
+
+			return nil
+		},
+	})
+
+	notified.WentQuiet("abc", "Hermes MK4", time.Minute)
+
+	if len(said) != 0 {
+		t.Fatalf("a group got %d messages about a printer going quiet", len(said))
+	}
+
+	rows := held.messages()
+	if len(rows) != 1 || !strings.Contains(rows[0].text, "not reporting") {
+		t.Fatalf("the group's line reads %+v", rows)
+	}
+}
+
+// TestAPrinterComingBackIsAMessageInAPrivateChat is the same rule for the return, which is the
+// one the operator asked about.
+func TestAPrinterComingBackIsAMessageInAPrivateChat(t *testing.T) {
+	held := &poster{}
+	said := []string{}
+
+	notified := notifier(held, notify.Options{
+		Chats:   func() []int64 { return []int64{42} },
+		Private: func(int64) bool { return true },
+		Say: func(_ int64, text string) error {
+			said = append(said, text)
+
+			return nil
+		},
+	})
+
+	notified.ReportingAgain("abc", "Hermes MK4")
+
+	if len(said) != 1 || !strings.Contains(said[0], "reporting again") {
+		t.Fatalf("the messages are %q", said)
+	}
+}

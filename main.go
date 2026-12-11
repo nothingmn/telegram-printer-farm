@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.3.10")
+	release = extension.Version("0.3.11")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -483,7 +483,24 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			},
 			Outbox:   outboxOf(next.store),
 			SpeaksIn: func(chatID int64) bool { return next.store.Doc().SpeaksIn(chatID) },
-			Logf:     logf,
+			// A printer dropping off or coming back is news a person notices only if it
+			// arrives as a message: Telegram announces a message and says nothing when a
+			// message changes. In a group it stays a line on the board, because a message
+			// per printer per wobble is a chat nobody can follow.
+			Private: func(chatID int64) bool {
+				kind := next.store.Doc().ChatKind(chatID)
+
+				// A chat bound before this release recorded no kind. The only rows like that
+				// are the private ones those releases were bound from, so an unknown kind is
+				// read as one person rather than as a group.
+				return kind == "" || kind == "private"
+			},
+			Say: func(chatID int64, text string) error {
+				return next.queue.Enqueue(chatID, func(ctx context.Context) (telegram.Message, error) {
+					return next.client.SendMessage(ctx, telegram.SendMessageParams{ChatID: chatID, Text: text})
+				})
+			},
+			Logf: logf,
 		}, lineNotice{next.repaint})
 	}
 

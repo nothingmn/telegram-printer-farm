@@ -515,6 +515,37 @@ func (d *Document) AddChat(chat Chat) error {
 // RemoveChat removes a chat, and everything that was kept for it: its board,
 // its alert volume and its mutes. A chat added again starts clean rather than
 // editing a message it can no longer see.
+// SetChatKind records what kind of chat this is: one person talking to the bot, or a group
+// reading a board. It is filled in on every later message as well as the first, because the
+// first release recorded a chat without its kind and an old row would otherwise stay
+// unknown for ever.
+func (d *Document) SetChatKind(id int64, kind string) {
+	if kind == "" {
+		return
+	}
+
+	for index := range d.Chats {
+		if d.Chats[index].ID == id && d.Chats[index].Kind != kind {
+			d.Chats[index].Kind = kind
+		}
+	}
+}
+
+// ChatKind answers what kind of chat this is, and empty for one whose kind was never
+// recorded.
+func (d Document) ChatKind(id int64) string {
+	for _, held := range d.Chats {
+		if held.ID == id {
+			return held.Kind
+		}
+	}
+
+	return ""
+}
+
+// RemoveChat removes a chat, and everything that was kept for it: its board,
+// its alert volume and its mutes. A chat added again starts clean rather than
+// editing a message it can no longer see.
 func (d *Document) RemoveChat(id int64) error {
 	kept := d.Chats[:0]
 

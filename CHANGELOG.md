@@ -7,6 +7,18 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.11 - 2026-12-11
+
+### Changed
+
+- A printer going away, and a printer answering again, arrive as a message in a one-to-one
+  chat, so the phone tells you. They were a line inside the printer's message, and Telegram
+  announces no edit: the news was written and nobody saw it. A group keeps the line, because
+  its board carries the news in place and a message per printer per wobble is a chat nobody
+  can follow. The eight-hour window still applies in both directions.
+- A chat learns whether it is a person or a group every time it is spoken to, so a chat bound
+  by an earlier release stops being an unknown.
+
 ## 0.3.10 - 2026-12-11
 
 ### Fixed
