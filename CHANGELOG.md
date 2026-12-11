@@ -7,6 +7,21 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.7 - 2026-12-11
+
+### Fixed
+
+- A printer that is away is dated from when it was last heard, not from when the module
+  started. A restart used to re-date every absent printer from the moment the process came
+  up, so a machine that left at 00:36 read as "last heard 7m ago" seventeen hours later, and
+  the temperatures written beside it looked like readings taken minutes ago. The moment a
+  printer was last heard is now written down every half minute while it is connected (store
+  schema 6, which upgrades in place), and a document from an earlier release falls back to
+  the last print it remembers as a lower bound.
+- The platform's record for a printer that is not connected no longer counts as the printer
+  reporting. A repeat of what the host last held must not make a machine that has been gone
+  for hours look freshly quiet.
+
 ## 0.3.6 - 2026-12-11
 
 ### Fixed

@@ -77,6 +77,12 @@ type Options struct {
 	// WindowMS is the coalescing window asked of the bus, in milliseconds.
 	// Zero takes DefaultWindowMS.
 	WindowMS int
+
+	// HeardAt is when this module last heard from a printer, or false for one it has
+	// never heard. It is consulted once, when a printer is first seen, so that a machine
+	// already absent at startup keeps the age the store remembers rather than being
+	// dated from the moment this process began.
+	HeardAt func(deviceID string) (time.Time, bool)
 }
 
 // withDefaults fills in what a caller left unset.
@@ -346,7 +352,14 @@ func (f *Feed) read(ctx context.Context) error {
 
 		present[device.ID] = true
 
-		next, applyErr := f.states[device.ID].WithRecord(RecordFromDevice(device), at)
+		state, known := f.states[device.ID]
+		if !known && f.options.HeardAt != nil {
+			if heard, ok := f.options.HeardAt(device.ID); ok {
+				state = HeardSince(heard)
+			}
+		}
+
+		next, applyErr := state.WithRecord(RecordFromDevice(device), at)
 		f.states[device.ID] = next
 
 		if applyErr != nil {

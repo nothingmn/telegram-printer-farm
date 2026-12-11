@@ -697,3 +697,91 @@ func TestARememberedPrintSurvivesAReopen(t *testing.T) {
 		t.Fatalf("the row for a printer in a change reads %+v", row)
 	}
 }
+
+// TestTheMomentAPrinterWasLastHeardSurvivesTheProcess is what a restart needs: the reducer
+// dates a printer from the first value it applies, so without this a machine that went
+// away at midnight reads as freshly quiet every time the module starts.
+func TestTheMomentAPrinterWasLastHeardSurvivesTheProcess(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	heard := time.Date(2026, 12, 11, 0, 36, 18, 0, time.UTC)
+
+	if err := first.Update(func(doc *store.Document) error {
+		return doc.NoteHeard("0ddba11c", heard)
+	}); err != nil {
+		t.Fatalf("note: %v", err)
+	}
+
+	// A later read does not move it backwards, and one after it does move it forwards.
+	if err := first.Update(func(doc *store.Document) error {
+		return doc.NoteHeard("0ddba11c", heard.Add(-time.Hour))
+	}); err != nil {
+		t.Fatalf("note backwards: %v", err)
+	}
+
+	if err := first.Update(func(doc *store.Document) error {
+		return doc.NoteHeard("0ddba11c", heard.Add(time.Minute))
+	}); err != nil {
+		t.Fatalf("note forwards: %v", err)
+	}
+
+	second, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+
+	held, known := second.Doc().HeardAt("0ddba11c")
+	if !known {
+		t.Fatal("the printer was never heard from, after being heard from")
+	}
+
+	if !held.Equal(heard.Add(time.Minute)) {
+		t.Fatalf("the last contact is %s, want %s", held, heard.Add(time.Minute))
+	}
+
+	if _, known := second.Doc().HeardAt("nothing"); known {
+		t.Fatal("a printer that was never heard from has a last contact")
+	}
+}
+
+// TestAVersionFiveDocumentIsUpgraded is the step this release adds on its own: a document
+// written before the module remembered when it last heard a printer. The new list is
+// empty and every other member passes through as written.
+func TestAVersionFiveDocumentIsUpgraded(t *testing.T) {
+	raw := []byte(`{
+  "schema_version": 5,
+  "seeded": true,
+  "chats": [{"id": -1001234, "title": "the garage", "kind": "group"}],
+  "people": [{"id": 42, "name": "Robin", "role": "admin"}],
+  "views": [{"chat_id": -1001234, "message_id": 987, "screen": "fleet"}],
+  "announced": [{"device_id": "0ddba11c", "job_id": "j-1", "kind": "job.settled"}],
+  "updates": {"next_offset": 501, "last_handled": 500},
+  "cursor": "cursor-7"
+}`)
+
+	doc, err := store.Decode(raw)
+	if err != nil {
+		t.Fatalf("a version 5 document was refused: %v", err)
+	}
+
+	if doc.SchemaVersion != store.Version {
+		t.Fatalf("the upgrade left schema version %d, want %d", doc.SchemaVersion, store.Version)
+	}
+
+	if len(doc.People) != 1 || doc.People[0].Name != "Robin" {
+		t.Fatalf("the upgrade changed the allowlist: %+v", doc.People)
+	}
+
+	if len(doc.Views) != 1 || len(doc.Announced) != 1 || doc.Cursor != "cursor-7" {
+		t.Fatalf("the upgrade dropped a member: views %+v announced %+v cursor %q", doc.Views, doc.Announced, doc.Cursor)
+	}
+
+	if len(doc.Heard) != 0 {
+		t.Fatalf("a document that recorded no contact gained %+v", doc.Heard)
+	}
+}

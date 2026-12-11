@@ -311,6 +311,22 @@ type State struct {
 	lastChange time.Time
 }
 
+// HeardSince is a state that has heard nothing yet and is dated from a moment this
+// process did not witness.
+//
+// It is what a restart hands the reducer for a printer that is already absent: the first
+// record applied would otherwise make that printer's last change the moment the process
+// started, so a machine that went away at midnight reads as freshly quiet every time the
+// module is restarted. The moment comes from the store, which is the only thing here that
+// outlives the process.
+func HeardSince(at time.Time) State {
+	if at.IsZero() {
+		return State{}
+	}
+
+	return State{lastChange: at.UTC()}
+}
+
 // Apply folds one device record and one batch of telemetry into the next state.
 //
 // record is what the host answered for the printer, and its tree is applied
@@ -352,6 +368,15 @@ func Apply(previous State, record Record, updates []Update, at time.Time) (State
 		if err := next.put(update.Path, update.Value, at); err != nil {
 			problems = append(problems, err)
 		}
+	}
+
+	// A record for a printer that is not connected is the host repeating what it last
+	// held, not the printer reporting: applying it must not move the change clock, or
+	// every restart would date an absent printer from the restart and a machine gone since
+	// midnight would read as freshly quiet. The clock then keeps whatever the seed from the
+	// store gave it, which is when this module last heard from the printer.
+	if !record.Connected && !previous.lastChange.IsZero() {
+		next.lastChange = previous.lastChange
 	}
 
 	return next, errors.Join(problems...)

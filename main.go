@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.3.6")
+	release = extension.Version("0.3.7")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -337,7 +337,10 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 		return nil, err
 	}
 
-	next.feed, err = printer.NewFeed(session, fleetClient, printer.Options{ReadEvery: readEvery})
+	next.feed, err = printer.NewFeed(session, fleetClient, printer.Options{
+		ReadEvery: readEvery,
+		HeardAt:   heardAt(next.store),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -568,6 +571,16 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			defer next.wg.Done()
 
 			next.fillProfiles(ctx)
+		}()
+	}
+
+	if next.feed != nil && next.store != nil {
+		next.wg.Add(1)
+
+		go func() {
+			defer next.wg.Done()
+
+			keepHeard(ctx, next.feed, next.store, logf)
 		}()
 	}
 
@@ -819,6 +832,68 @@ func (l storeLines) Pending(chatID int64, deviceID string, at time.Time) []store
 
 // Done removes the rows one paint carried, in one write.
 func (l storeLines) Done(ids []string) error { return l.store.DropOutboxRows(ids) }
+
+// everyHeard is how often the module writes down that it has just heard from its
+// printers. A card shows an age in minutes, so a minute of drift is invisible, and two
+// writes a minute for a one-printer farm costs nothing beside the reads themselves.
+const everyHeard = 30 * time.Second
+
+// heardAt is when this module last heard from a printer, as the store remembers it, and
+// nil for a module with nowhere to keep one.
+func heardAt(st *store.Store) func(string) (time.Time, bool) {
+	if st == nil {
+		return nil
+	}
+
+	return func(deviceID string) (time.Time, bool) {
+		doc := st.Doc()
+
+		heard, known := doc.HeardAt(deviceID)
+
+		// A document written before this release recorded no contact at all. The last
+		// print it remembers is then the only evidence of when the printer was last heard,
+		// and a lower bound — "not since at least 00:34" — is better than dating the printer
+		// from the moment this process started.
+		if seen, ok := doc.MemoryFor(deviceID); ok && seen.SeenAt.After(heard) {
+			return seen.SeenAt, true
+		}
+
+		return heard, known
+	}
+}
+
+// keepHeard writes down that a printer is being heard from.
+//
+// Nothing else survives a restart with that fact: the reducer dates a printer from the
+// first value it applies, so a printer already gone when the process starts is dated from
+// the start. That is how a machine that left at 00:36 came to read "last heard 7m ago"
+// seventeen hours later, which is exactly the invented freshness this module exists to
+// refuse. A printer that is not connected is left alone, so the newest moment it was
+// heard stays written down.
+func keepHeard(ctx context.Context, feed *printer.Feed, st *store.Store, logf func(string, ...any)) {
+	ticker := time.NewTicker(everyHeard)
+	defer ticker.Stop()
+
+	for {
+		for _, snapshot := range feed.Snapshots() {
+			if !snapshot.Connected {
+				continue
+			}
+
+			at := time.Now().UTC()
+
+			if err := st.Update(func(doc *store.Document) error { return doc.NoteHeard(snapshot.ID, at) }); err != nil {
+				logf("when printer %s was last heard could not be written down: %v", snapshot.ID, err)
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
 
 // outboxOf is the store as internal/notify writes a line through, and nil for a module
 // the operator granted no writable directory.

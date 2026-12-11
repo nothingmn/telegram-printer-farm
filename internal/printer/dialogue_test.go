@@ -182,3 +182,47 @@ func TestADialogThatClearsStopsAsking(t *testing.T) {
 		t.Fatalf("the dialog survived being cleared: %+v", after.Snapshot(at.Add(time.Second)).Dialogue)
 	}
 }
+
+// TestAPrinterGoneSinceBeforeTheProcessStartedKeepsItsAge is the operator's alignment
+// check: the host said the printer left at 00:36, and the module — restarted at 17:17 —
+// reported "last heard 7m ago", because the reducer dated the printer from the moment it
+// started reading. A seeded state is what stops a restart from inventing freshness.
+func TestAPrinterGoneSinceBeforeTheProcessStartedKeepsItsAge(t *testing.T) {
+	left := time.Date(2026, 12, 11, 0, 36, 18, 0, time.UTC)
+	opened := left.Add(17 * time.Hour)
+
+	record := Record{
+		ID:        "d1",
+		Name:      "Hermes MK4",
+		Connected: false,
+		State: map[string]json.RawMessage{
+			PathState: json.RawMessage(`"IDLE"`),
+		},
+	}
+
+	state, err := Apply(HeardSince(left), record, nil, opened)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	snapshot := state.Snapshot(opened)
+
+	if snapshot.Age < 16*time.Hour {
+		t.Fatalf("a printer that left at %s reads as quiet for %s", left.Format(time.RFC3339), snapshot.Age)
+	}
+
+	if !snapshot.Stale {
+		t.Fatal("a printer absent for seventeen hours is not stale")
+	}
+
+	// Without the seed the same reading would be dated from the process, which is the
+	// bug this exists to hold shut.
+	fresh, err := Apply(State{}, record, nil, opened)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	if age := fresh.Snapshot(opened).Age; age != 0 {
+		t.Fatalf("a state dated from the process reads as %s quiet, want 0", age)
+	}
+}

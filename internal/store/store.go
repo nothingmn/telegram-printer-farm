@@ -51,7 +51,7 @@ import (
 // message. The row it wrote down grew the printer it belongs to and the moment it
 // stops being news, which is a shape an earlier release would refuse to read (it
 // decodes with unknown fields disallowed), so the version steps with it.
-const Version = 5
+const Version = 6
 
 // FileName is the document's name inside the granted directory.
 const FileName = "telegram-printer-farm.json"
@@ -90,6 +90,14 @@ const (
 	MaxMemory = 64
 )
 
+// Heard is the last moment this module heard from one printer: a record that said it was
+// connected, or a telemetry window that carried a value. It is what dates an absent
+// printer after a restart.
+type Heard struct {
+	DeviceID string    `json:"device_id"`
+	At       time.Time `json:"at"`
+}
+
 // The refusals this package reports about the store itself, as opposed to what
 // a caller asked it to change.
 var (
@@ -126,6 +134,10 @@ var (
 
 	// ErrUnknownVolume reports an alert volume outside the closed set.
 	ErrUnknownVolume = errors.New("store: that is not an alert volume")
+
+	// ErrTooManyHeard reports a document that already remembers the last contact of
+	// every printer it is allowed to hold.
+	ErrTooManyHeard = errors.New("store: too many printers' last contact are already held")
 )
 
 // NewerError reports a document written by a newer release. It is the refusal
@@ -430,7 +442,13 @@ type Document struct {
 	Alerts        []Alert        `json:"alerts,omitempty"`
 	Mutes         []Mute         `json:"mutes,omitempty"`
 	Announced     []Announced    `json:"announced,omitempty"`
-	Updates       Updates        `json:"updates,omitempty"`
+	// Heard is when this module last heard from each printer. It survives a restart
+	// so that a machine already absent when the process starts is not dated from the
+	// start: the reducer only knows what it has watched, and "last heard 7m ago" for a
+	// printer that left at midnight is exactly the kind of invented freshness this
+	// module exists to refuse.
+	Heard   []Heard `json:"heard,omitempty"`
+	Updates Updates `json:"updates,omitempty"`
 
 	// Outbox is every line written down as news and not yet shown in the message it
 	// belongs to. It is what makes a line that never reached a chat survive the
@@ -1516,6 +1534,22 @@ var upgrades = map[int]upgrade{
 	// Views need no step: Device was already the field a card recorded, so an
 	// existing row is read as the message of the printer it names, and a row with no
 	// device is read as the console.
+	// Version 6 adds when each printer was last heard from. The step writes the empty
+	// list and changes nothing else, so every member a version 5 document carries
+	// passes through as written. An empty list means the module has no memory of
+	// hearing any printer yet, which is honest for a document written by a release
+	// that never recorded one.
+	5: func(raw []byte) ([]byte, error) {
+		held, err := objectOf(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		held["schema_version"] = json.RawMessage("6")
+		held["heard"] = json.RawMessage("[]")
+
+		return json.Marshal(held)
+	},
 	4: func(raw []byte) ([]byte, error) {
 		held, err := objectOf(raw)
 		if err != nil {
@@ -1891,4 +1925,45 @@ func Nonce() (string, error) {
 	}
 
 	return strings.ToLower(nonceAlphabet.EncodeToString(raw)), nil
+}
+
+// HeardAt is when this module last heard from a printer, and false for one it has no
+// record of hearing.
+func (d Document) HeardAt(deviceID string) (time.Time, bool) {
+	for _, held := range d.Heard {
+		if held.DeviceID == deviceID {
+			return held.At, !held.At.IsZero()
+		}
+	}
+
+	return time.Time{}, false
+}
+
+// NoteHeard writes down that this module heard from a printer at a moment. It keeps the
+// newest moment and never moves one backwards: a read that arrives late is not evidence
+// that the printer spoke earlier than the last time it spoke.
+func (d *Document) NoteHeard(deviceID string, at time.Time) error {
+	if deviceID == "" || at.IsZero() {
+		return nil
+	}
+
+	for index := range d.Heard {
+		if d.Heard[index].DeviceID != deviceID {
+			continue
+		}
+
+		if at.After(d.Heard[index].At) {
+			d.Heard[index].At = at.UTC()
+		}
+
+		return nil
+	}
+
+	if len(d.Heard) >= MaxMemory {
+		return fmt.Errorf("%w: %d printers are already remembered", ErrTooManyHeard, MaxMemory)
+	}
+
+	d.Heard = append(d.Heard, Heard{DeviceID: deviceID, At: at.UTC()})
+
+	return nil
 }
