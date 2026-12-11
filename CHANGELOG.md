@@ -7,6 +7,16 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.3 - 2026-12-11
+
+### Fixed
+
+- A question the printer has answered stops being asked. The card kept saying "the filament doesn't
+  match what the G-code asks for" hours after the filament was changed and the print had started,
+  because the module merged each reading into the one before it and a dialog that closes simply leaves
+  the tree the platform reports. The reading now replaces the tree, so a path the printer has taken
+  away goes with it.
+
 ## 0.4.2 - 2026-12-11
 
 ### Fixed

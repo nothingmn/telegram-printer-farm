@@ -226,3 +226,57 @@ func TestAPrinterGoneSinceBeforeTheProcessStartedKeepsItsAge(t *testing.T) {
 		t.Fatalf("a state dated from the process reads as %s quiet, want 0", age)
 	}
 }
+
+// TestAQuestionThatIsAnsweredStopsBeingAsked is the operator's report on a print he had just started:
+// the card still said the filament did not match. The host's record carries the whole tree, and a
+// dialog that closes simply leaves it; merging kept the last copy for ever, so the card went on asking
+// a question the machine had stopped asking.
+func TestAQuestionThatIsAnsweredStopsBeingAsked(t *testing.T) {
+	asking := Record{
+		ID:        "d1",
+		Name:      "Hermes MK4",
+		Connected: true,
+		State: map[string]json.RawMessage{
+			PathState:         json.RawMessage(`"ATTENTION"`),
+			PathDialogID:      json.RawMessage(`1338403021`),
+			PathDialogCode:    json.RawMessage(`"13805"`),
+			PathDialogButtons: json.RawMessage(`["Change","Ok","Abort"]`),
+		},
+	}
+
+	at := time.Date(2026, 12, 11, 18, 30, 0, 0, time.UTC)
+
+	state, err := Apply(State{}, asking, nil, at)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	if !state.Snapshot(at).Dialogue.AsksAnything() {
+		t.Fatal("a dialog with a code and buttons is not asking anything")
+	}
+
+	// The person answered and the print started: the record now carries no dialog at all.
+	printing := Record{
+		ID:        "d1",
+		Name:      "Hermes MK4",
+		Connected: true,
+		State: map[string]json.RawMessage{
+			PathState: json.RawMessage(`"PRINTING"`),
+		},
+	}
+
+	next, err := state.WithRecord(printing, at.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	snapshot := next.Snapshot(at.Add(time.Minute))
+
+	if snapshot.Dialogue.AsksAnything() {
+		t.Fatalf("the machine answered, and the module still asks %+v", snapshot.Dialogue)
+	}
+
+	if snapshot.Dialogue.Code != "" {
+		t.Fatalf("the answered code %q is still held", snapshot.Dialogue.Code)
+	}
+}

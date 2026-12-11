@@ -389,10 +389,20 @@ func (s State) WithUpdates(updates []Update, at time.Time) (State, error) {
 	return Apply(s, s.record, updates, at)
 }
 
-// WithRecord folds one device read into the state it already carries, with no
-// telemetry beside it. It is what the periodic read calls.
+// WithRecord folds one device read into the state it already carries, with no telemetry beside it.
+// It is what the periodic read calls, and it replaces the tree rather than merging into it.
+//
+// The host's record carries the whole tree the device last reported, so a path the record no longer
+// holds is one the machine has taken away. A dialog that has been answered disappears exactly this
+// way. Merging kept the last copy for ever, and a card built from that copy went on saying a printer
+// was waiting for a filament change hours after the print had started — a stale question with live
+// buttons under it, which is worse than saying nothing.
 func (s State) WithRecord(record Record, at time.Time) (State, error) {
-	return Apply(s, record, nil, at)
+	// Nothing of the old tree survives: the record is the tree. The clock is kept, because it is what
+	// dates a printer that is away.
+	fresh := State{lastChange: s.lastChange}
+
+	return Apply(fresh, record, nil, at)
 }
 
 // put records one path and moves the change clock when the value differs from
