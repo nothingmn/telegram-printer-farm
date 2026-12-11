@@ -21,9 +21,11 @@ three.
 server starts as a child, speaks `wirerpc` to over stdio, and proxies HTTP into. It has no page in the
 app and no database of its own.
 
-It puts a printer farm in a **Telegram group**. The board is one message per chat; a printer's card, its
-stop confirmation and the people list are edits of that same message. Notifications are separate
-messages and are never edited.
+It puts a printer farm in a **Telegram chat**. A chat holds one **console** message — the menu, the fleet,
+the prints that ended, the alerts, the people — and every command is an edit of it; and one **live message
+per printer**, posted the first time that chat is shown the printer, pinned, and edited for ever afterwards.
+What happened to a printer — a print that started, one that ended, a machine asking for a person — is a line
+held inside the messages that show it for five minutes, never a message of its own.
 
 Two facts about the audience decide most of the design:
 
@@ -62,8 +64,8 @@ that container's PID 1. It does not run on the host.
 | `internal/events/` | **The durable lane.** Follows `job.started`, `job.settled`, `issues.changed` and `record.changed` with a resumable cursor, decodes them into words, dedupes against what has already been announced, and answers a lost cursor with one catch-up read. |
 | `internal/fleet/` | **Contact, and the hands.** `Derive` answers the one transition no event carries — a printer that stopped answering with a job on the bed — and nothing else. `Hands` is the bot's view of the fleet: `Snapshots`, `Record`, `Jobs`, `History`, `Command`. |
 | `internal/notify/` | **What a chat hears.** Volume per chat, mute per printer, the three message kinds, the attention repeat window, and the one catch-up line. Never progress; never a printer that merely went quiet. |
-| `internal/bot/` | **The conversation.** `registry.go` (the command table), `runner.go` (the long poll, the offset, who is allowed), `chat.go` (the context a handler gets, the short ids, the words), `view.go` (every screen), `board.go` (one message per chat), `commands.go` (the six commands), `callbacks.go` (the callback grammar), `actions.go` (pause, resume, stop and the nonce), `auth.go` (the allowlist), `door.go` (join requests), `guard.go` + `device-states.json` (which verbs a state accepts). |
-| `internal/store/` | **The module's own document**: schema version 2, allowlist, removals, join requests, views, confirmations, alert volumes, mutes, what has been announced, the poll offset, the bus cursor. |
+| `internal/bot/` | **The conversation.** `registry.go` (the command table), `runner.go` (the long poll, the offset, who is allowed, and a plain message drawing the fleet), `chat.go` (the context a handler gets, the short ids, the words), `view.go` (every screen), `board.go` (the console and one message per printer), `commands.go` (the six commands and the card), `callbacks.go` (the callback grammar), `actions.go` (pause, resume, stop and the nonce), `dialogs.go` (the machine's own questions, answered from the chat), `repaint.go` (keeping the messages current, and asking for the ones that carry news), `outstanding.go` + `memory.go` (what this process sent, and what it saw), `profile.go`, `auth.go` (the allowlist), `door.go` (join requests), `guard.go` + `device-states.json` (which verbs a state accepts). |
+| `internal/store/` | **The module's own document**: schema version 5, allowlist, removals, join requests, views (one console, one per printer), confirmations, alert volumes, mutes, what has been announced, the outbox of undelivered lines, the memory of what each printer was printing, the poll offset, the bus cursor. |
 | `internal/telegram/` | An outbound-only Bot API client, and a queue that is per-chat rate limited and never waits. The token is scrubbed out of every error. |
 | `docs/handoff.md` | The standing brief: what is built, what is measured, what is not proved, what is next. |
 | `.github/workflows/release.yml` | Publishes to the marketplace on a released tag. Pins `core-ref: sdk/v0.1.0-beta.1`. |
@@ -197,8 +199,12 @@ the moment a card is drawn or an action taken.
   was drawn against.** `callback_data` survives for ever in a chat's history: a Stop button from Tuesday
   is pressable on Friday. The verb is also re-checked against **live** state immediately before it is
   sent — never against the state that drew the button.
-- **Notifications are messages; the board is an edit.** An edit at 03:14 overwrites what somebody was
-  reading and leaves no trace; a sent message is what he scrolls back to on Saturday.
+- **The chat is not a log: one console and one message per printer, ever edited.** A chat holds one console
+  message — every command is an edit of it — and one live message per printer, posted once, pinned, edited for
+  ever. What happened to a printer is a line held inside the messages that show it, never a message of its own.
+  The trade is real and the operator took it: Telegram notifies for a message and not for an edit, so a print
+  does not buzz a phone, and the state of the farm is on screen when somebody looks instead of arriving once and
+  scrolling away. Do not re-introduce additive messages, and do not "restore the buzz" without his word.
 - **Never present a remembered value as now.** A printer that is not connected, or whose newest fact is
   older than `printer.StaleAfter`, says `not reporting` and how long. A terminal word (`FINISHED`,
   `STOPPED`) is a fact no later reading can retract, so it is held rather than cleared.
@@ -230,8 +236,14 @@ the moment a card is drawn or an action taken.
   is how the next agent concludes the feature works.
 - **No start-a-print, no gcode, no tuning, no firmware, no object cancel.** Each needs a verb the
   operator's scope does not include, and each fails expensively on a phone.
-- **No dialog answering.** `attention` notifies and the card shows the printer's own words; answering
-  `dialog_action` from the chat is the next thing, not this thing.
+- **Dialog answering is built, and it stays behind a confirmation.** A machine that asks something has its own
+  buttons offered in the chat, answered through `core.command.dialog_action` with the button's index in the list
+  the printer sent and its `dialog_id` as an integer. The second press names which button of which dialog it is
+  about to press, because the labels are the machine's and a wrong one costs a print. There is no `/dialog`
+  command: the keys exist only on a card whose printer is asking.
+- **A plain message is answered with the fleet.** Anybody on the allowlist who types something that is not a
+  command has the farm drawn into the console. Silence there read as a broken bot, which is exactly how the
+  operator reported it. A stranger's message is unchanged: it is the door and nothing else.
 - **No webhook, no listening port.**
 - **No `/pause`, `/stop`, `/resume` commands.** A destructive action behind Telegram's command
   autocomplete is a design fault; those live behind buttons that exist only when the printer accepts the
