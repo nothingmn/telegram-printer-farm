@@ -68,9 +68,13 @@ over a chat that never grows and never tells him anything.
 - **a group**: asks the board to redraw that printer's message. The board draws the rows still inside their
   window above the card, and drops each row after the edit returns.
 
-**Every message that shows a printer carries that printer's lines**, so a chat never holds two cards that
-disagree. The memory they are read from is keyed by the chat and the **printer**, so whichever message
-paints first, the second still finds the line.
+**A one-to-one chat is not sent the line as well.** It received the news as a message, and drawing the same
+sentence above the card as well made one filament dialog read twice in the chat. The board asks the same
+question the notifier did — is this chat sent messages? — and draws nothing above the card when it is.
+
+**Every message that shows a printer carries that printer's lines** in a group, so a chat never holds two
+cards that disagree. The memory they are read from is keyed by the chat and the **printer**, so whichever
+message paints first, the second still finds the line.
 
 The consequences worth knowing:
 
