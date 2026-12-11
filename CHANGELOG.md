@@ -7,6 +7,16 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.9 - 2026-12-11
+
+### Changed
+
+- A printer that answers again closes the absence that was announced. If the chats were told
+  it had stopped reporting, they are told it is reporting again, and if its absence was never
+  mentioned — a machine that dropped and came back inside the eight hours, or one already away
+  when the module started — the return says nothing. A line about a printer coming back reads
+  as news only when the line about it going away was read.
+
 ## 0.3.8 - 2026-12-11
 
 ### Changed

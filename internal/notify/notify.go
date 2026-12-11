@@ -354,6 +354,33 @@ func (n *Notifier) WentQuiet(deviceID, name string, silent time.Duration) {
 	}
 }
 
+// ReportingAgain is the line a printer answering again earns, and it exists only to close
+// the absence that was announced. A printer that never said it was away does not get a
+// line saying it is back: there would be nothing for a person to match it to.
+func (n *Notifier) ReportingAgain(deviceID, name string) {
+	if strings.TrimSpace(deviceID) == "" {
+		return
+	}
+
+	text := "… " + name + " is reporting again"
+
+	for _, chat := range n.options.Chats() {
+		if !admits(n.options.Volume(chat), VolumeAll) {
+			continue
+		}
+
+		if n.options.Muted(chat, deviceID) {
+			n.mu.Lock()
+			n.skipped++
+			n.mu.Unlock()
+
+			continue
+		}
+
+		n.post(chat, deviceID, text, string(events.IssuesChanged), "")
+	}
+}
+
 // CatchUp writes one line for everything that ended while this module was not
 // listening. It is the only thing a lost cursor produces: not one message per print,
 // which would be indistinguishable from news and would teach the operator to ignore

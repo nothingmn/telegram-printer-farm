@@ -340,6 +340,11 @@ type Announced struct {
 // machine is not answering rather than anything about a print.
 const KindQuiet = "printer.lost"
 
+// KindBack is the announced kind for that printer answering again. It is the other half of
+// the pair: an absence that was mentioned deserves its end, and one that was never mentioned
+// must not end with a line nobody can place.
+const KindBack = "printer.back"
+
 // Updates is where the long poll has reached.
 //
 // Next is the offset to ask for: Telegram confirms every update below it. Last
@@ -2033,4 +2038,78 @@ func (d Document) QuietDue(deviceID string, at time.Time, window time.Duration) 
 	}
 
 	return at.Sub(told) >= window
+}
+
+// The other half: a printer answering again closes the absence that was mentioned.
+
+// LastToldBack is when this module last told the chats that a printer was reporting again.
+func (d Document) LastToldBack(deviceID string) (time.Time, bool) {
+	return d.lastTold(deviceID, KindBack)
+}
+
+// lastTold is the newest moment one printer's kind was mentioned.
+func (d Document) lastTold(deviceID, kind string) (time.Time, bool) {
+	newest := time.Time{}
+	found := false
+
+	for _, held := range d.Announced {
+		if held.DeviceID != deviceID || held.Kind != kind {
+			continue
+		}
+
+		if !found || held.At.After(newest) {
+			newest = held.At
+			found = true
+		}
+	}
+
+	return newest, found
+}
+
+// BackDue reports whether a printer answering again may be told to the chats: true when its
+// absence was mentioned and has not been closed yet. The two halves are one story, so a
+// return with no announced absence behind it — a first reading after a restart, or a wobble
+// already inside the quiet window — says nothing.
+func (d Document) BackDue(deviceID string) bool {
+	if deviceID == "" {
+		return false
+	}
+
+	lost, known := d.lastTold(deviceID, KindQuiet)
+	if !known {
+		return false
+	}
+
+	if back, paired := d.lastTold(deviceID, KindBack); paired && !back.Before(lost) {
+		return false
+	}
+
+	return true
+}
+
+// MarkToldBack records that the chats were told a printer is reporting again.
+func (d *Document) MarkToldBack(deviceID string, at time.Time) {
+	d.markTold(deviceID, KindBack, at)
+}
+
+// markTold moves one printer's row forward for a kind, or adds it, keeping the ledger to one
+// row per printer and kind rather than a row per wobble.
+func (d *Document) markTold(deviceID, kind string, at time.Time) {
+	if deviceID == "" || at.IsZero() {
+		return
+	}
+
+	for index := range d.Announced {
+		if d.Announced[index].DeviceID == deviceID && d.Announced[index].Kind == kind {
+			d.Announced[index].At = at.UTC()
+
+			return
+		}
+	}
+
+	d.Announced = append(d.Announced, Announced{DeviceID: deviceID, Kind: kind, At: at.UTC()})
+
+	if len(d.Announced) > MaxAnnounced {
+		d.Announced = d.Announced[len(d.Announced)-MaxAnnounced:]
+	}
 }

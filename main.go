@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.3.8")
+	release = extension.Version("0.3.9")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -726,6 +726,41 @@ func (a *app) quietDue(deviceID string, at time.Time) bool {
 	return !known || at.Sub(told) >= quietWindow
 }
 
+// backDue reports whether a printer answering again may be told to the chats. It is true
+// only when the absence behind it was mentioned and has not been closed.
+func (a *app) backDue(deviceID string) bool {
+	if a.store != nil {
+		return a.store.Doc().BackDue(deviceID)
+	}
+
+	a.quietMu.Lock()
+	defer a.quietMu.Unlock()
+
+	told, known := a.quiet[deviceID]
+
+	return known && !told.IsZero()
+}
+
+// toldBack records that the return was mentioned, and forgets the absence under it so the
+// next departure is a fresh story rather than a duplicate.
+func (a *app) toldBack(deviceID string, at time.Time) {
+	if a.store != nil {
+		if err := a.store.Update(func(doc *store.Document) error {
+			doc.MarkToldBack(deviceID, at)
+
+			return nil
+		}); err != nil {
+			logf("that printer %s was reporting again could not be written down: %v", deviceID, err)
+		}
+
+		return
+	}
+
+	a.quietMu.Lock()
+	delete(a.quiet, deviceID)
+	a.quietMu.Unlock()
+}
+
 // toldQuiet records that the chats were told. It is written after the line is queued, so a
 // process that dies between the two mentions an absence twice rather than never — the
 // cheaper of the two failures.
@@ -773,6 +808,16 @@ func (a *app) logContact(held []fleet.Event) {
 			}
 		case fleet.Regained:
 			logf("%s is reporting again", name)
+
+			// The other half of a line already sent. A printer that comes back after its
+			// absence was mentioned gets the end of that sentence; one whose absence was
+			// silent stays silent, because a "back" nobody was told about is noise.
+			at := time.Now().UTC()
+
+			if a.notifier != nil && a.backDue(event.DeviceID) {
+				a.notifier.ReportingAgain(event.DeviceID, name)
+				a.toldBack(event.DeviceID, at)
+			}
 		}
 	}
 }
