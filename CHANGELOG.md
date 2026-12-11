@@ -7,6 +7,17 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.3.12 - 2026-12-11
+
+### Fixed
+
+- The card of a printer that is waiting on a person says what the machine is asking. It read
+  only "attention", with the right buttons under it and nothing saying what they answered,
+  because the sentence lived in the news line above the card — and that line is memory. A module
+  restarted five minutes after a dialog appeared left the card blank of the question. The card
+  now carries the machine's own words, or the fault table's sentence with the code, for as long
+  as the printer is asking.
+
 ## 0.3.11 - 2026-12-11
 
 ### Changed

@@ -447,6 +447,19 @@ func CardPage(snapshot printer.Snapshot, device deviceapi.Device, guard *Guard, 
 
 	lines := []string{header}
 
+	// What the machine is asking, in the machine's own words or the fault table's, on the card
+	// itself.
+	//
+	// It used to live only in the news line above the card, and that line is memory: a module
+	// restarted five minutes after a dialog went up left a card reading "attention" with three
+	// buttons under it and nothing saying what they answered. The card is the printer's state,
+	// so the question belongs on it and stays until the machine stops asking.
+	if snapshot.Dialogue.AsksAnything() {
+		if asked := attentionWording(snapshot); asked != "" {
+			lines = append(lines, asked)
+		}
+	}
+
 	// The wait is the second line, because it is the answer to a press that has not
 	// landed yet: a card that said nothing about it looked like a press that did
 	// nothing, and the operator pressed again.

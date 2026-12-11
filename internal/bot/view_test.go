@@ -553,3 +553,36 @@ func TestThePersonScreenNamesThemAndWhoLetThemIn(t *testing.T) {
 		}
 	}
 }
+
+// TestTheCardSaysWhatTheMachineIsAsking is the operator's report: he put the printer into the
+// wrong-filament state and the card read "attention" with three buttons under it. The sentence
+// had been in the news line above the card, which dies with the process; the card is the
+// printer's state and has to carry the question itself.
+func TestTheCardSaysWhatTheMachineIsAsking(t *testing.T) {
+	snapshot := printer.Snapshot{
+		ID:        "abc",
+		Name:      "Hermes MK4",
+		Connected: true,
+		State:     printer.Reading[string]{Value: "ATTENTION", Known: true},
+		Dialogue: printer.Dialogue{
+			ID:      "1338403021",
+			Code:    "13805",
+			Buttons: []string{"Change", "Ok", "Abort"},
+		},
+		Issues: []printer.Issue{{Reason: "awaiting_operator", Severity: "error"}},
+	}
+
+	page := CardPage(snapshot, deviceapi.Device{}, nil, Controls{}, time.Now().UTC(), nil, Facts{})
+
+	if !strings.Contains(page.Text, "13805") {
+		t.Fatalf("the card does not name the code the machine is asking with: %q", page.Text)
+	}
+
+	if !strings.Contains(page.Text, "filament") {
+		t.Fatalf("the card does not say what the machine wants: %q", page.Text)
+	}
+
+	if !strings.HasPrefix(page.Text, "Hermes MK4 — attention") {
+		t.Fatalf("the card's header is not the state word first: %q", page.Text)
+	}
+}
