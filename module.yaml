@@ -15,10 +15,10 @@ kind: sink
 # A bare MAJOR.MINOR.PATCH. The host compares this to the version the process
 # reports at handshake as an exact string, so a prerelease suffix here installs
 # and then never starts. A beta is a GitHub pre-release, not a version here.
-version: 0.4.6
+version: 0.4.7
 license: MIT
 title: Telegram printer farm
-summary: Puts a printer farm in a Telegram group as one console message and one live message per printer, both edited in place, and pauses, resumes or stops a print once an administrator grants this module control of that printer.
+summary: Puts a printer farm in a Telegram group as one console message and one live message per printer, both edited in place, and pauses, resumes or stops a print, resets a wedged machine, and answers the printer's own dialogs once an administrator grants this module control of that printer.
 codeowner: nothingmn
 # The module wire major the process half speaks.
 contract_major: 1

@@ -96,3 +96,21 @@ func TestTheDoorDoesNotNameTheAdminToTheRequester(t *testing.T) {
 		t.Fatalf("the log does not name the admin: %v", h.logs.all())
 	}
 }
+
+// TestTheDenyButtonCarriesTheVerbThatDenies is Prusa's finding: both Deny keys sent "dn", which is now
+// the dialog's Cancel, so pressing Deny did nothing at all.
+func TestTheDenyButtonCarriesTheVerbThatDenies(t *testing.T) {
+	keys := requestButtons(4242)
+
+	if len(keys.InlineKeyboard) != 1 || len(keys.InlineKeyboard[0]) != 2 {
+		t.Fatalf("the request carries %+v", keys.InlineKeyboard)
+	}
+
+	if got := keys.InlineKeyboard[0][1].CallbackData; got != "ny:4242" {
+		t.Fatalf("the Deny key carries %q, and the router answers that verb with %q", got, cbDeny)
+	}
+
+	if got := keys.InlineKeyboard[0][0].CallbackData; got != "lt:4242" {
+		t.Fatalf("the Let in key carries %q", got)
+	}
+}

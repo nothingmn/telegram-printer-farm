@@ -680,6 +680,9 @@ func TestTheSettingsRefuseWhatTheyCannotRunOn(t *testing.T) {
 		{"an admin of zero", Settings{AdminUserID: "0"}, "admin_user_id"},
 		{"a token with white space in it", Settings{BotToken: "1:aa bb"}, "bot_token"},
 		{"a token that is not a token", Settings{BotToken: "my-bot"}, "bot_token"},
+		{"a token carrying a quote", Settings{BotToken: `1:"abc`}, "bot_token"},
+		{"a token carrying an angle bracket", Settings{BotToken: "1:<abc>"}, "bot_token"},
+		{"a token carrying a percent sign", Settings{BotToken: "1:ab%c"}, "bot_token"},
 		{"a farm name too long", Settings{FarmName: strings.Repeat("a", maxFarmName+1)}, "farm_name"},
 	}
 
@@ -752,5 +755,13 @@ func TestTheManifestAndTheProcessAgreeOnTheVersion(t *testing.T) {
 
 	if got := string(release); got != version {
 		t.Fatalf("module.yaml says %q and the process reports %q, and the host refuses to start that", version, got)
+	}
+}
+
+// TestAModuleWithNoDataDirectoryGivesTheRunnerNoOffsets is the panic Prusa's review found: a nil
+// *store.Store assigned to the Offsets interface is not a nil interface, and the runner called it.
+func TestAModuleWithNoDataDirectoryGivesTheRunnerNoOffsets(t *testing.T) {
+	if held := offsetsOf(nil); held != nil {
+		t.Fatalf("a module with no store handed the runner a %T that is not nil", held)
 	}
 }

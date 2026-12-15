@@ -84,7 +84,7 @@ import (
 // never starts.
 const (
 	name    = "telegram-printer-farm"
-	release = extension.Version("0.4.6")
+	release = extension.Version("0.4.7")
 )
 
 // DefaultFarmName is the name the board and every message use when the operator
@@ -460,7 +460,10 @@ func start(sent Settings, grants wirerpc.Grants) (*app, error) {
 			Profiles:    next.profiles,
 			Outstanding: next.outstanding,
 			FarmName:    sent.FarmName,
-			Offsets:     next.store,
+			// A nil *store.Store assigned to this interface is not a nil interface, and the runner
+			// would take it for a writable place and call it. A module the operator granted no
+			// directory polls and remembers its place in memory, which is what nil says.
+			Offsets: offsetsOf(next.store),
 		})
 	} else {
 		logf("no bot_token is set: the Telegram half is off and only the routes answer. Set bot_token on the settings page to switch it on")
@@ -1029,6 +1032,20 @@ func keepHeard(ctx context.Context, feed *printer.Feed, st *store.Store, logf fu
 		case <-ticker.C:
 		}
 	}
+}
+
+// offsetsOf is the store as the long poll writes its place through, and nil for a module the
+// operator granted no directory.
+//
+// Returning the bare field would hand the runner an interface holding a nil pointer, which is not a
+// nil interface: NewRunner would take it for a writable place and call it, which is the panic a module
+// without a data directory had.
+func offsetsOf(st *store.Store) bot.Offsets {
+	if st == nil {
+		return nil
+	}
+
+	return st
 }
 
 // outboxOf is the store as internal/notify writes a line through, and nil for a module

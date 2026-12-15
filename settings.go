@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,12 @@ const (
 // stops being a name. The board is plain text, so this is a courtesy rather than a
 // protocol limit.
 const maxFarmName = 64
+
+// botTokenShape is what @BotFather prints, and the only shape this module accepts: the bot's numeric
+// id, a colon, then a secret of letters, digits, underscores and hyphens. A token of any other shape
+// can carry a character the URL machinery escapes, and an escaped token in an error line is a token in
+// a log.
+var botTokenShape = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
 
 // Settings is what an operator writes under this instance's config block. The host
 // merges it over the defaults module.yaml declares and sends the result on
@@ -106,12 +113,15 @@ func (s Settings) check() error {
 		return fmt.Errorf("the setting bot_token has white space in it; paste the token on its own, as @BotFather printed it")
 	}
 
-	// Every BotFather token carries a colon between the bot's id and its secret.
-	// A value without one is a bot name, a URL or a half-copied line, and finding
-	// that out at the first poll rather than here costs an hour because Telegram
-	// answers 404 and names no reason.
-	if s.BotToken != "" && !strings.Contains(s.BotToken, ":") {
-		return fmt.Errorf("the setting bot_token has no colon in it, which no @BotFather token lacks; it looks like a bot name rather than a token")
+	// A BotFather token is the bot's numeric id, a colon, and a secret of letters, digits,
+	// underscores and hyphens. Anything else is a bot name, a URL, a half-copied line — or a token
+	// carrying a quote, an angle bracket or a percent sign, which the URL machinery escapes before it
+	// reaches an error line, where no exact-string scrubbing can find it. This module will not hold a
+	// token it cannot keep out of a log, so a value of any other shape is refused here, at the start,
+	// rather than at the first poll.
+	if s.BotToken != "" && !botTokenShape.MatchString(s.BotToken) {
+		return fmt.Errorf("the setting bot_token is not the shape @BotFather prints: digits, a colon, then letters, digits, underscores or hyphens. " +
+			"A token with a quote, an angle bracket or a percent sign cannot be sent to Telegram, and this module will not hold one it cannot keep out of an error line")
 	}
 
 	return nil

@@ -242,8 +242,8 @@ func describeRequest(request store.Request) string {
 // requestButtons is [Let in] and [Deny], carrying the person's numeric id.
 func requestButtons(id int64) *telegram.InlineKeyboardMarkup {
 	return &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{
-		{Text: "Let in", CallbackData: fmt.Sprintf("lt:%d", id)},
-		{Text: "Deny", CallbackData: fmt.Sprintf("dn:%d", id)},
+		{Text: "Let in", CallbackData: fmt.Sprintf("%s:%d", cbLetIn, id)},
+		{Text: "Deny", CallbackData: fmt.Sprintf("%s:%d", cbDeny, id)},
 	}}}
 }
 

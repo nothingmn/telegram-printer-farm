@@ -7,6 +7,24 @@ Write the entry in the same change as the code. One bullet per behaviour a perso
 outside this repository can observe: a route, a setting, a screen, a refusal. Name
 the route and the setting key, never a function or a file.
 
+## 0.4.7 - 2026-12-11
+
+### Fixed
+
+- A bot token that is not the shape @BotFather prints is refused at the start instead of being held. A
+  token carrying a quote, an angle bracket or a stray percent sign is escaped by the URL machinery before
+  it reaches an error, where scrubbing the exact string cannot find it, so it could appear in the status
+  route's last error and in the log.
+- The bot token is scrubbed from every error line in every shape it arrives in: as typed, as the URL
+  machinery escapes it, and as whatever follows `/bot` in an address. The check on the declared host was
+  the one path that returned its text unscrubbed.
+- Deny now denies. Both of its buttons sent `dn`, which is the verb a dialog's Cancel answers to, so a
+  press did nothing at all.
+- A module the operator granted no directory no longer gives the long poll an interface holding a nil
+  store, which panicked at the start.
+- The manifest's summary names the two verbs the code sends beyond pause, resume and stop: resetting a
+  wedged machine, and answering the printer's own dialogs.
+
 ## 0.4.6 - 2026-12-11
 
 ### Fixed

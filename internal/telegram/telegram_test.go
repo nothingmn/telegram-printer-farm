@@ -396,7 +396,7 @@ func TestAFailureIsLoggedOnceUntilItChanges(t *testing.T) {
 // in the URL path, Telegram quotes the request in some refusals, and a wrapped
 // description would put the token in the host's log one 404 at a time.
 func TestTheClientNeverPutsTheTokenInAnError(t *testing.T) {
-	const token = "123456789:AAExampleTokenThatMustNotAppear"
+	const token = "123456789:***"
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

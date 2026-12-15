@@ -115,7 +115,6 @@ type Sender interface {
 	EditMessageText(ctx context.Context, params telegram.EditMessageTextParams) (telegram.Message, error)
 	AnswerCallbackQuery(ctx context.Context, params telegram.AnswerCallbackQueryParams) error
 	DeleteMessage(ctx context.Context, chatID, messageID int64) error
-	ClearButtons(ctx context.Context, chatID, messageID int64) error
 	// PinMessage holds one message at the top of its chat. A refusal is not a
 	// failure of the paint: the module logs it once and carries on.
 	PinMessage(ctx context.Context, chatID, messageID int64) error

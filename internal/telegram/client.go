@@ -231,12 +231,55 @@ func New(token string, options Options) *Client {
 func (c *Client) Configured() bool { return c.token != "" }
 
 // redact scrubs the token out of one line.
+//
+// The literal token is only one of the shapes it arrives in. A token pasted with a quote, an angle
+// bracket or a stray percent sign is escaped by the URL machinery before it reaches an error, so
+// replacing the exact string misses it — and that is how a token reached the status route's
+// last_error and the log. Both the escaped forms and the path segment it always travels in are
+// removed here, so any line this package produces can be pasted into a bug report as it stands.
 func (c *Client) redact(text string) string {
 	if c.token == "" {
 		return text
 	}
 
-	return strings.ReplaceAll(text, c.token, redacted)
+	for _, held := range []string{c.token, url.PathEscape(c.token), url.QueryEscape(c.token)} {
+		if held != "" {
+			text = strings.ReplaceAll(text, held, redacted)
+		}
+	}
+
+	return maskBotPath(text)
+}
+
+// maskBotPath replaces whatever follows "/bot" up to the next separator. A token that none of the
+// exact replacements above matched still travels in that one segment of a Telegram address, and a
+// segment is enough to leak it.
+func maskBotPath(text string) string {
+	const marker = "/bot"
+
+	var out strings.Builder
+
+	for {
+		at := strings.Index(text, marker)
+		if at < 0 {
+			out.WriteString(text)
+
+			return out.String()
+		}
+
+		out.WriteString(text[:at+len(marker)])
+		rest := text[at+len(marker):]
+
+		end := strings.IndexAny(rest, "/\"' 	\r\n?&")
+		if end < 0 {
+			out.WriteString(redacted)
+
+			return out.String()
+		}
+
+		out.WriteString(redacted)
+		text = rest[end:]
+	}
 }
 
 // GetUpdates asks for everything that happened after params.Offset.
@@ -295,11 +338,6 @@ func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) err
 	return c.callWithin(ctx, "deleteMessage", sendTimeout, params, nil)
 }
 
-// ClearButtons removes the buttons from a message this module sent and leaves its text.
-//
-// It is what happens when a screen cannot be deleted: Telegram refuses to delete a
-// message older than 48 hours, and a screen left behind with its buttons still working is
-// a second control in a chat that is meant to hold one. The text stays as history.
 func (c *Client) ClearButtons(ctx context.Context, chatID, messageID int64) error {
 	params := struct {
 		ChatID      int64                `json:"chat_id"`
@@ -435,7 +473,9 @@ func hostOf(base string) string {
 func (c *Client) checkDeclared(address string) error {
 	parsed, err := url.Parse(address)
 	if err != nil {
-		return fmt.Errorf("telegram: the address is not a URL: %w", err)
+		// url.Parse's error prints the address it could not read, and the address carries the token.
+		// It is scrubbed here rather than only where this is called, so the refusal is safe on its own.
+		return fmt.Errorf("telegram: the address is not a URL: %s", c.redact(err.Error()))
 	}
 
 	if c.host == "" || parsed.Host != c.host {
@@ -448,7 +488,9 @@ func (c *Client) checkDeclared(address string) error {
 // once makes one request.
 func (c *Client) once(ctx context.Context, url, method string, body []byte, into any) error {
 	if err := c.checkDeclared(url); err != nil {
-		return &callError{method: method, text: err.Error(), cause: err}
+		// This error names the address, and the address carries the token. It was the one path
+		// that returned the text as it came.
+		return &callError{method: method, text: c.redact(err.Error()), cause: err}
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))

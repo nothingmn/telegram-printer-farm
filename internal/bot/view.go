@@ -1117,8 +1117,8 @@ func PeoplePage(pending []store.Request, people []store.Person) Page {
 		name := clipText(requestName(request), 16)
 
 		rows = append(rows, []telegram.InlineKeyboardButton{
-			btn("Let in "+name, fmt.Sprintf("lt:%d", request.ID)),
-			btn("Deny "+name, fmt.Sprintf("dn:%d", request.ID)),
+			btn("Let in "+name, fmt.Sprintf("%s:%d", cbLetIn, request.ID)),
+			btn("Deny "+name, fmt.Sprintf("%s:%d", cbDeny, request.ID)),
 		})
 	}
 
